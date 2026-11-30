@@ -36,8 +36,11 @@
   function readWorkspace() {
     const value=localStorage.getItem(key);
     if(value) return JSON.parse(value);
-    const legacy=JSON.parse(localStorage.getItem(previousKey)||"[]");
-    const state={projects:legacy.filter(item=>item?.name?.trim()).map(newProject)};
+    const oldValue=localStorage.getItem(previousKey);
+    const projects=oldValue===null?[newProject({name:"Membaca systematic review",
+      question:"Bagaimana artikel review menyajikan metode dan temuan?"})]:
+      JSON.parse(oldValue).filter(item=>item?.name?.trim()).map(newProject);
+    const state={projects};
     localStorage.setItem(key,JSON.stringify(state));
     return state;
   }
@@ -47,7 +50,7 @@
     const sources=papers.filter(p=>!p.excluded&&p.role!=="example");
     const sourceIds=new Set(sources.map(p=>p.id));
     const grounded=new Set(cells.filter(cell=>cell.quote&&sourceIds.has(cell.paper_id)).map(cell=>cell.paper_id));
-    return {id,name,rev,updated,access_role,count:papers.length,deleted_at:project.deleted_at,
+    return {id,name,rev,updated,access_role,question,count:papers.length,deleted_at:project.deleted_at,
       progress:{sources:sources.length,with_evidence:grounded.size,steps:[
         !!question.trim(),!!sources.length,!!grounded.size,!!methods.analysis?.themes?.length,!!draft.trim()
       ]}};
