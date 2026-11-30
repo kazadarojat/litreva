@@ -1,44 +1,6 @@
 <!doctype html>
-<html lang="id">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Litreva, ruang kerja untuk merancang proyek tinjauan literatur.">
-  <title>Litreva · Ruang kerja riset</title>
-  <link rel="stylesheet" href="./style.css">
-  <script src="./workspace.js" defer></script>
-</head>
-<body>
-  <header><a class="brand" href="./"><img src="./litreva-mark.svg" alt="" width="32" height="32">Litreva</a>
-    <a href="https://github.com/kazadarojat/litreva#menjalankan-litreva-lengkap">Aplikasi lengkap</a></header>
-  <main>
-    <section class="intro">
-      <h1>Apa yang ingin kamu teliti?</h1>
-      <p>Rancang pertanyaan riset, simpan kerangka, dan tulis draf. Proyek disimpan di browser ini dan dapat diekspor untuk dibuka di Litreva lokal.</p>
-      <p class="muted">Login ORCID, Scopus, dan ekstraksi AI tersedia di aplikasi lengkap.</p>
-    </section>
-    <div class="workspace">
-      <aside aria-labelledby="projects-title">
-        <h2 id="projects-title">Proyek</h2>
-        <button id="new" type="button">＋ Proyek baru</button>
-        <ul id="projects"></ul>
-      </aside>
-      <section class="editor" aria-labelledby="editor-title">
-        <h2 id="editor-title">Rancangan artikel</h2>
-        <form id="project">
-          <label>Nama proyek<input name="name" required maxlength="160"></label>
-          <label>Pertanyaan riset<textarea name="question" rows="2" maxlength="2000"></textarea></label>
-          <label>Kerangka<textarea name="outline" rows="5" maxlength="10000"></textarea></label>
-          <label>Draf manuskrip<textarea name="draft" rows="8"></textarea></label>
-          <div class="actions">
-            <button class="primary" type="submit">Simpan proyek</button>
-            <button type="button" data-export="json">Ekspor JSON</button>
-            <button type="button" data-export="md">Ekspor Markdown</button>
-          </div>
-        </form>
-        <p id="status" role="status"></p>
-      </section>
-    </div>
-  </main>
-</body>
-</html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Litreva · Ruang riset</title><link rel="icon" type="image/svg+xml" href="./favicon.svg"><script src="./appearance.js"></script><link rel="stylesheet" href="./style.css"><link rel="stylesheet" href="./fonts/families.css"><link rel="stylesheet" href="./appearance.css"><link rel="stylesheet" href="./review-workspace.css"></head>
+<body><div class="shell"><aside id="sidebar"><div class="brand"><img class="brandmark" src="./litreva-mark.svg" alt="" width="32" height="32">Litreva</div><button class="project-switch" id="switch" aria-expanded="false" aria-controls="project-picker" hidden></button><section id="project-picker" aria-label="Pilih proyek" hidden></section><nav id="nav"></nav><div class="local"><i></i> Ruang kerja lokal</div></aside>
+<main><header><button id="menu" aria-label="Buka navigasi">☰</button><span>Litreva</span><span class="slash">/</span><strong id="crumb">Ruang kerja</strong><div class="workspace-menu-anchor"><button class="account" id="settings" title="Pengaturan Litreva" aria-label="Pengaturan Litreva" aria-expanded="false" aria-controls="workspace-menu">LR</button><section id="workspace-menu" aria-label="Ruang kerja" hidden></section></div></header><section id="workspace" tabindex="-1"></section></main></div>
+<dialog id="dialog"><form method="dialog" class="dialog-head"><strong id="dialogtitle"></strong><button aria-label="Tutup">✕</button></form><div id="dialogbody"></div></dialog><div role="status" id="toast"></div>
+<script src="./browser-api.js"></script><script src="./team.js"></script><script src="./methods.js"></script><script src="./analysis.js"></script><script src="./workflow.js"></script><script src="./discovery.js"></script><script src="./review-workspace.js"></script><script src="./meta.js"></script><script src="./ai-appraisal.js"></script><script src="./research-tools.js"></script><script src="./project-generation.js"></script><script src="./data-chart.js"></script><script src="./project-manager.js"></script><script src="./app.js"></script></body></html>

@@ -59,7 +59,7 @@
     .lm .lm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));gap:14px}.lm .lm-form{display:grid;gap:13px}.lm .lm-actions,.lm .lm-tabs{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.lm .lm-tabs .btn[aria-current=true]{background:#e9f4f0;border-color:#87aaa3}
     .lm .lm-scroll{overflow:auto;max-height:450px}.lm .lm-table{width:100%;border-collapse:collapse;font-size:.88rem}.lm .lm-table :is(th,td){padding:9px 12px;text-align:left;vertical-align:top;border-bottom:1px solid #e5ebe8}.lm .lm-table th{color:#51655f;font-weight:600;background:#f7faf8;position:sticky;top:0}.lm .lm-quote{white-space:pre-wrap;padding:12px;background:#f5f8f7;border-radius:8px;max-height:240px;overflow:auto}.lm .lm-empty{padding:12px;background:#f5f8f7;border-radius:8px}.lm .lm-score{font-size:2rem;font-weight:650;color:#155e63}.lm svg{display:block;width:100%;height:auto;max-height:370px}.lm details summary{cursor:pointer}.lm mark{background:#fbe6a7}.lm .lm-check{display:flex;gap:8px;align-items:center}.lm .lm-check input{width:auto}.lm button:focus-visible,.lm a:focus-visible,.lm input:focus-visible,.lm select:focus-visible,.lm textarea:focus-visible{outline:3px solid #28746b;outline-offset:2px}
     `;
-    document.head.insertBefore(tag, document.querySelector('link[href="/appearance.css"]'));
+    document.head.insertBefore(tag, document.querySelector('link[href$="/appearance.css"]'));
   }
   const pagesOf = paper => arr(paper?.pages).map((text, i) => ({label: "PDF hlm. " + (i + 1), text: String(text || "")})).filter(page => page.text.trim());
   function sourcesOf(paper) {

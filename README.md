@@ -1,10 +1,12 @@
 # Menggunakan Litreva
 
-[Buka Litreva di GitHub Pages](https://kazadarojat.github.io/litreva/). Edisi web menyimpan rancangan dan draf manuskrip di browser serta mengekspor berkas JSON atau Markdown yang dapat diimpor ke aplikasi lengkap.
+[Buka Litreva di GitHub Pages](https://kazadarojat.github.io/litreva/). Edisi web memakai antarmuka yang sama dengan aplikasi lokal. Proyek, rancangan, dan draf disimpan di browser. Cadangan JSON atau Markdown tanpa lampiran PDF dapat dipindahkan antar edisi.
 
 ## Menjalankan Litreva lengkap
 
 Unduh source melalui **Code → Download ZIP** di GitHub dan ekstrak, atau jalankan `git clone https://github.com/kazadarojat/litreva.git`. GitHub Pages menyediakan alat menulis lokal di browser. Jalankan server Python untuk pencarian ilmiah, pengelolaan PDF, integrasi AI, dan login ORCID.
+
+Jalankan `python build-pages.py` setelah mengubah frontend di `static/` atau penyimpanan browser di `pages/browser-api.js`, lalu commit hasilnya di `docs/`.
 
 Klik dua kali **Mulai Litreva.cmd** pada Windows. Aplikasi membuka **http://127.0.0.1:8765** di browser. Pada komputer ini peluncur menggunakan Python bawaan Codex. Di komputer Windows lain, siapkan Python 3.11+ dengan perintah python tersedia; peluncur memasang dependensi ke .venv lokal bila diperlukan. Pada macOS/Linux, instal requirements.txt dalam virtual environment Python lalu jalankan `python server.py --open`.
 

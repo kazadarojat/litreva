@@ -17,7 +17,7 @@
     const style=document.createElement("style");
     style.id="analysis-css";
     style.textContent=".la{display:grid;gap:18px}.la h2,.la h3,.la p{margin:0}.la h3{font-size:1rem}.la .panel,.la form,.la details[open]>div{display:grid;gap:12px}.la .panel{padding:20px}.la summary{cursor:pointer;padding:6px 0;font-weight:600}.la label{display:grid;gap:6px}.la :is(input,select,textarea){width:100%;min-width:0;font:inherit;padding:8px;border:1px solid #bdccc8;border-radius:7px}.la .gridopts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:12px}.la blockquote{margin:2px 0;border-inline-start:3px solid #8cafa6;padding:.7rem .9rem;background:#f2f7f5;white-space:pre-wrap;overflow-wrap:anywhere}.la .pick{display:flex;gap:8px;align-items:start}.la .pick input{width:auto}.la .la-item{display:grid;gap:6px;border-top:1px solid #d8e3df;padding:12px 0}.la .warn{color:#804918;font-size:.9rem}.la .la-meta{font-size:.88rem;color:#536661}.la .btn{justify-self:start}.la .la-title{font-size:1.8rem}.la .la-log{max-height:230px;overflow:auto}";
-    document.head.insertBefore(style, document.querySelector('link[href="/appearance.css"]'));
+    document.head.insertBefore(style, document.querySelector('link[href$="/appearance.css"]'));
   }
 
   function eligible(p,paper) {
