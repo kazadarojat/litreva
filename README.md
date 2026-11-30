@@ -8,6 +8,8 @@ Unduh source melalui **Code → Download ZIP** di GitHub dan ekstrak, atau jalan
 
 Jalankan `python build-pages.py` setelah mengubah frontend di `static/` atau penyimpanan browser di `pages/browser-api.js`, lalu commit hasilnya di `docs/`.
 
+Vercel menerbitkan folder `docs/` yang sama melalui `vercel.json`. Atur Root Directory proyek Vercel ke root repo. Untuk melihat Overview proyek lokal di edisi web, ekspor cadangan proyek tanpa lampiran PDF dari Overview lalu impor di Home edisi web.
+
 Klik dua kali **Mulai Litreva.cmd** pada Windows. Aplikasi membuka **http://127.0.0.1:8765** di browser. Pada komputer ini peluncur menggunakan Python bawaan Codex. Di komputer Windows lain, siapkan Python 3.11+ dengan perintah python tersedia; peluncur memasang dependensi ke .venv lokal bila diperlukan. Pada macOS/Linux, instal requirements.txt dalam virtual environment Python lalu jalankan `python server.py --open`.
 
 ## Review pertama
