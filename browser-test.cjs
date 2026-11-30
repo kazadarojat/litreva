@@ -1,0 +1,450 @@
+// Run against a disposable Litreva server (pass --port; use a temporary LITREVA_DATA).
+const { chromium } = require("playwright");
+const assert = require("node:assert/strict");
+const os = require("node:os");
+const path = require("node:path");
+const fs = require("node:fs");
+(async () => {
+  const base = process.argv[2];
+  if (!base || !/^http:\/\/127\.0\.0\.1:\d+$/.test(base)) throw Error("Expected local test URL");
+  const browser = await chromium.launch({
+    executablePath:process.env.LITREVA_TEST_BROWSER, headless:true
+  });
+  try {
+    const page=await browser.newPage({viewport:{width:1440,height:960}});
+    const errors=[];
+    page.on("pageerror", e=>errors.push(e.message));
+    await page.goto(base);
+    await page.getByRole("heading",{name:"Home",exact:true}).waitFor();
+    await page.getByRole("heading",{name:"Apa yang ingin kamu teliti?",exact:true}).waitFor();
+    assert.deepEqual(await page.locator(".chat-shortcuts").evaluateAll(groups=>groups.map(group=>group.querySelectorAll("button").length)),[8,7,8]);
+    await page.getByRole("button",{name:"Full paper dengan AI",exact:true}).click();
+    await page.getByLabel("Jurnal tujuan (opsional)").waitFor();
+    assert.equal(await page.locator('#generation-form [name="goal"]').inputValue(),"publish");
+    await page.getByRole("button",{name:"Scoping review",exact:true}).click();
+    assert.equal(await page.locator('#generation-form [name="kind"]').inputValue(),"scoping");
+    await page.getByRole("button",{name:"Meta-analisis",exact:true}).click();
+    assert.equal(await page.locator('#generation-form [name="kind"]').inputValue(),"meta");
+    await page.getByRole("button",{name:"API Scopus",exact:true}).click();
+    await page.getByLabel("API key Elsevier").fill("mock-scopus-key");
+    await page.getByRole("button",{name:"Simpan API Scopus",exact:true}).click();
+    await page.locator("dialog").waitFor({state:"hidden"});
+    assert.equal((await (await page.request.get(base+"/api/projects")).json()).scopus,true);
+    await page.getByRole("button",{name:"API Scopus",exact:true}).click();
+    await page.getByRole("button",{name:"Hapus kredensial sesi",exact:true}).click();
+    await page.locator("dialog").waitFor({state:"hidden"});
+    assert.equal((await (await page.request.get(base+"/api/projects")).json()).scopus,false);
+    await page.getByRole("button",{name:"Preferensi",exact:true}).click();
+    await page.getByRole("button",{name:"Bandingkan temuan",exact:true}).click();
+    assert.match(await page.locator("#research-prompt").inputValue(),/matriks bukti/);
+    assert.equal(await page.locator('#generation-form [name="goal"]').inputValue(),"evidence");
+    assert.equal(await page.getByRole("button",{name:"Bandingkan temuan",exact:true}).getAttribute("aria-pressed"),"true");
+    await page.locator("#research-prompt").fill("");
+    await page.getByRole("heading",{name:"Aplikasi riset",exact:true}).waitFor();
+    assert.equal(await page.locator(".home-app").count(),19);
+    await page.getByRole("searchbox",{name:"Cari aplikasi"}).fill("forest plot");
+    assert.equal(await page.locator(".home-app:visible").count(),1);
+    await page.getByRole("searchbox",{name:"Cari aplikasi"}).fill("tidak-ada-alat-uji");
+    await page.getByText("Tidak ada aplikasi yang cocok.",{exact:true}).waitFor();
+    await page.getByRole("searchbox",{name:"Cari aplikasi"}).fill("");
+    const homeLayout=await page.locator("#workspace").evaluate(root=>{
+      const chat=root.querySelector(".research-chat");
+      const projects=root.querySelector("h1");
+      return {chatFirst:chat.getBoundingClientRect().top<projects.getBoundingClientRect().top,
+        background:getComputedStyle(document.documentElement).backgroundColor};
+    });
+    assert.deepEqual(homeLayout,{chatFirst:true,background:"rgb(248, 250, 252)"});
+    assert.match(await page.locator("html").evaluate(el=>getComputedStyle(el).fontFamily),/^Manrope/);
+    assert((await page.evaluate(async()=>(await document.fonts.load('700 1rem Manrope')).length))>0);
+    const logo=await page.locator(".brandmark").evaluate(img=>({loaded:img.complete&&img.naturalWidth>0,
+      width:img.clientWidth,height:img.clientHeight}));
+    assert.deepEqual(logo,{loaded:true,width:32,height:32});
+    assert.equal(await page.locator(".chat-send").evaluate(el=>getComputedStyle(el).backgroundColor),"rgb(4, 122, 107)");
+    await page.getByRole("button",{name:"Apa yang ingin kamu teliti?",exact:true}).press("Enter");
+    assert.equal(await page.evaluate(()=>document.activeElement.id),"research-prompt");
+    await page.emulateMedia({reducedMotion:"reduce"});
+    assert.equal(await page.locator("#chat-title").evaluate(el=>getComputedStyle(el).animationName),"none");
+    const titleTrack=page.locator(".chat-title-track");
+    assert.deepEqual(await titleTrack.locator(".chat-title-word").allTextContents(),["teliti?","tulis?","publish?","kuasai?","teliti?"]);
+    assert.equal(await titleTrack.locator('[data-word="tulis"]').evaluate(el=>getComputedStyle(el).textDecorationLine),"underline");
+    assert.equal(await titleTrack.evaluate(el=>getComputedStyle(el).animationName),"none");
+    assert.equal(await titleTrack.locator(".chat-title-word").first().evaluate(el=>getComputedStyle(el).animationName),"none");
+    assert.equal(await page.locator(".chat-composer").evaluate(el=>getComputedStyle(el).animationName),"none");
+    const composer=page.locator(".chat-composer");
+    assert.equal(await composer.evaluate(el=>getComputedStyle(el,"::before").animationName),"none");
+    assert.equal(await composer.evaluate(el=>getComputedStyle(el,"::before").opacity),"0.9");
+    await page.emulateMedia({reducedMotion:"no-preference"});
+    assert.deepEqual(await page.locator(".chat-title-part").evaluateAll(parts=>parts.map(part=>getComputedStyle(part).animationDelay)),["0s","0.07s","0.14s"]);
+    assert.equal(await titleTrack.evaluate(el=>getComputedStyle(el).animationName),"chat-title-slide");
+    assert.equal(await titleTrack.locator(".chat-title-word").first().evaluate(el=>getComputedStyle(el).animationName),"chat-title-sheen-active");
+    assert.equal(await titleTrack.evaluate(el=>{
+      const slide=el.getAnimations().find(animation=>animation.animationName==="chat-title-slide");
+      slide.currentTime=2800;
+      return Math.round(new DOMMatrix(getComputedStyle(el).transform).m42/el.getBoundingClientRect().height*100);
+    }),-40);
+    assert.equal(await page.locator(".chat-composer").evaluate(el=>getComputedStyle(el).animationName),"composer-settle");
+    assert.equal(await composer.evaluate(el=>getComputedStyle(el,"::before").animationName),"prompt-glow");
+    const meter=page.locator(".home-meter").first();
+    await meter.scrollIntoViewIfNeeded();
+    await page.locator(".home-meter.is-visible").first().waitFor();
+    assert.equal(await meter.locator("span").evaluate(el=>getComputedStyle(el).animationName),"home-meter-fill");
+    const metaShortcut=page.locator('.home-app[data-a="app:meta"]');
+    await metaShortcut.hover();
+    assert.equal(await metaShortcut.locator(".icon").evaluate(el=>getComputedStyle(el).animationName),"home-icon-rise");
+    assert.equal(await page.getByRole("heading",{name:"Progres artikel"}).count(),0);
+    assert.equal(await page.locator('nav [data-a="go:overview"]').count(),0);
+    await page.screenshot({path:path.join(os.tmpdir(),"litreva-desktop.png")});
+    await page.getByRole("button",{name:"Tampilan aplikasi"}).click();
+    const prefs=page.locator("#appearance-form");
+    await prefs.getByLabel("Tema",{exact:true}).selectOption("system");
+    await page.emulateMedia({colorScheme:"dark"});
+    assert.equal(await page.locator("html").evaluate(x=>getComputedStyle(x).backgroundColor),"rgb(20, 33, 30)");
+    await prefs.getByLabel("Tema",{exact:true}).selectOption("dark");
+    await prefs.getByLabel("Font",{exact:true}).selectOption("mono");
+    await prefs.getByLabel("Ukuran teks").selectOption("larger");
+    await prefs.getByLabel("Kepadatan").selectOption("compact");
+    await prefs.getByLabel("Lebar area kerja").selectOption("wide");
+    await prefs.getByRole("button",{name:"Selesai"}).click();
+    await page.reload();
+    assert.deepEqual(await page.locator("html").evaluate(x=>({...x.dataset})),
+      {theme:"dark",font:"mono",size:"larger",density:"compact",width:"wide",accent:"auto"});
+    assert.equal(await page.locator("html").evaluate(x=>getComputedStyle(x).fontSize),"20px");
+    assert.equal(await page.locator("#workspace").evaluate(x=>getComputedStyle(x).maxWidth),"none");
+    await page.getByRole("button",{name:"Buat grafik data",exact:true}).click();
+    await page.locator("dialog").getByRole("button",{name:"Membaca systematic review",exact:true}).click();
+    await page.getByRole("heading",{name:"Visualisasi data",exact:true}).waitFor();
+    await page.locator('nav [data-a="go:maps"]').click();
+    await page.locator(".lm .panel").first().waitFor();
+    assert.equal(await page.locator(".lm .panel").first().evaluate(x=>getComputedStyle(x).backgroundColor),"rgb(30, 48, 42)");
+    await page.screenshot({path:path.join(os.tmpdir(),"litreva-dark.png")});
+    await page.setViewportSize({width:390,height:844});
+    await page.locator("#menu").click();
+    await page.locator('nav [data-a="go:home"]').click();
+    await page.getByRole("button",{name:"Tampilan aplikasi"}).click();
+    await prefs.getByLabel("Tema",{exact:true}).selectOption("sepia");
+    assert.equal(await page.locator("html").evaluate(x=>getComputedStyle(x).backgroundColor),"rgb(245, 235, 218)");
+    await prefs.getByLabel("Tema",{exact:true}).selectOption("lavender");
+    await prefs.getByLabel("Font",{exact:true}).selectOption("poppins");
+    assert((await page.evaluate(async()=>(await document.fonts.load('400 1rem Poppins')).length))>0);
+    await prefs.getByLabel("Warna aksen",{exact:true}).selectOption("amber");
+    assert.equal(await page.locator("html").getAttribute("data-accent"),"amber");
+    await prefs.getByRole("button",{name:"Pulihkan bawaan"}).click();
+    assert.equal(await prefs.getByLabel("Tema",{exact:true}).inputValue(),"light");
+    await prefs.getByRole("button",{name:"Selesai"}).click();
+    await page.setViewportSize({width:1440,height:960});
+    await page.locator('nav [data-a="go:home"]').click();
+    await page.getByRole("heading",{name:"Home",exact:true}).waitFor();
+    assert.match(await page.locator("#switch").innerText(),/Membaca systematic review/);
+    await page.locator('.home-app[data-a="app:overview"]').click();
+    await page.getByRole("heading",{name:"Progres artikel"}).waitFor();
+    await page.locator('nav [data-a="go:home"]').click();
+    await page.getByRole("heading",{name:"Home",exact:true}).waitFor();
+    await page.locator('nav [data-a="go:overview"]').waitFor();
+    await page.getByRole("button",{name:"Pilih alat proyek",exact:true}).click();
+    const relatedTools=page.locator('#tools-project-options [value="explore"]');
+    await relatedTools.uncheck();
+    await page.getByRole("button",{name:"Simpan pilihan",exact:true}).click();
+    await page.locator("dialog").waitFor({state:"hidden"});
+    assert.equal(await page.locator('nav [data-a="go:explore"]').count(),0);
+    await page.getByRole("button",{name:"Cari di PubMed",exact:true}).click();
+    assert.equal(await page.getByRole("button",{name:"Cari di PubMed",exact:true}).getAttribute("aria-pressed"),"true");
+    assert.deepEqual(await page.locator('#chat-options [name="source"]:checked').evaluateAll(inputs=>inputs.map(input=>input.value)),["PubMed"]);
+    await page.locator('#generation-form textarea').fill("Buat systematic review tentang pembelajaran bahasa");
+    await page.getByRole("button",{name:"Rancangan riset",exact:true}).click();
+    assert.equal(await page.locator('#generation-form [name=goal]').inputValue(),"plan");
+    await page.locator("#generation-upload").setInputFiles({name:"seed.ris",mimeType:"text/plain",
+      buffer:Buffer.from("TY  - JOUR\nTI  - Lampiran dari chat\nAU  - Nomi\nER  -\n")});
+    let resumePlan;
+    const allowPlan=new Promise(resolve=>{resumePlan=resolve});
+    await page.route("**/api/generate/plan",async route=>{await allowPlan;await route.continue()},{times:1});
+    await page.getByRole("button",{name:"Kirim prompt",exact:true}).click();
+    try{
+      await page.locator("#chat-planning").waitFor({state:"visible"});
+      assert.equal(await composer.getAttribute("aria-busy"),"true");
+      assert.equal(await composer.evaluate(el=>getComputedStyle(el,"::after").animationName),"prompt-orbit");
+    }finally{resumePlan();}
+    await page.locator("#generation-preview").getByText(/Systematic review/).waitFor();
+    assert.deepEqual(await page.locator("#generation-preview > label").evaluateAll(labels=>labels.slice(0,3)
+      .map(el=>getComputedStyle(el).animationDelay)),["0.045s","0.09s","0.135s"]);
+    await page.locator("#chat-planning").waitFor({state:"hidden"});
+    assert.equal(await composer.getAttribute("aria-busy"),null);
+    await page.locator("#generation-transcript .chat-turn").getByText(/Buat systematic review/).waitFor();
+    await page.locator("#generate-name").fill("Proyek satu prompt");
+    await page.getByRole("button",{name:"Buat proyek dari rancangan",exact:true}).click();
+    await page.getByRole("heading",{name:"Proyek dari prompt",exact:true}).waitFor();
+    await page.locator('nav [data-a="go:library"]').click();
+    await page.locator("#papers").getByText("Lampiran dari chat").waitFor();
+    await page.locator('nav [data-a="go:home"]').click();
+    await page.locator("article").filter({hasText:"Proyek satu prompt"}).getByText("2 / 5 milestone",{exact:false}).waitFor();
+    await page.getByText("＋ Proyek baru").click();
+    await page.locator("#name").fill("Uji alur riset");
+    await page.locator("#question").fill("Bagaimana artikel menyajikan hasil review?");
+    await page.getByText("Buat proyek",{exact:true}).click();
+    await page.locator(".heading p").filter({hasText:"Uji alur riset"}).waitFor();
+    await page.getByRole("heading",{name:"Overview"}).waitFor();
+    await page.getByRole("heading",{name:"Progres artikel"}).waitFor();
+    const portable=await browser.newPage();
+    try {
+      await portable.goto(base);
+      await portable.getByRole("button",{name:"Metadata PROSPERO",exact:true}).click();
+      await portable.locator("#research-prompt").fill("Systematic review tentang luaran kesehatan manusia");
+      await portable.getByRole("button",{name:"Kirim prompt",exact:true}).click();
+      await portable.getByRole("button",{name:"Buat proyek dari rancangan",exact:true}).click();
+      await portable.getByRole("heading",{name:"Metadata PROSPERO"}).waitFor();
+      await portable.locator("#framework-form select").selectOption("PECO");
+      await portable.locator("#framework-form [name=population]").fill("Orang dewasa");
+      await portable.locator("#framework-form [name=exposure]").fill("Paparan studi uji");
+      await portable.getByRole("button",{name:"Simpan kerangka",exact:true}).click();
+      await portable.getByText("Kerangka PECO tersimpan.",{exact:true}).waitFor();
+      await portable.locator('#prospero-form [name=outcomes]').fill("Luaran uji per protokol");
+      await portable.getByRole("button",{name:"Simpan metadata PROSPERO",exact:true}).click();
+      await portable.locator("#prospero-completion").getByText("3 / 17 bidang terisi").waitFor();
+      await portable.reload();
+      const framework=portable.locator("#framework-form");
+      assert.equal(await framework.locator("select").inputValue(),"PECO");
+      assert.equal(await framework.locator("[name=exposure]").inputValue(),"Paparan studi uji");
+      for(const label of ["Markdown","JSON"]){
+        const download=portable.waitForEvent("download");
+        await portable.getByRole("button",{name:"Ekspor "+label,exact:true}).click();
+        const data=fs.readFileSync(await (await download).path(),"utf8");
+        if(label==="Markdown"){
+          assert.match(data,/## Kerangka PECO/);
+          assert.match(data,/## Metadata PROSPERO/);
+          assert.match(data,/Luaran uji per protokol/);
+        }else{
+          const {project}=JSON.parse(data);
+          assert.equal(project.methods.framework.exposure,"Paparan studi uji");
+          assert.equal(project.methods.prospero.outcomes,"Luaran uji per protokol");
+        }
+      }
+    }finally{await portable.close();}
+    assert.equal(await page.getByText("＋ Proyek baru").count(),0);
+    const projectRoute=page.url();
+    await page.goBack();
+    await page.getByRole("heading",{name:"Home",exact:true}).waitFor();
+    const activeCard=page.locator("article").filter({hasText:"Uji alur riset"});
+    await activeCard.getByText("Proyek aktif",{exact:true}).waitFor();
+    assert.match(await page.locator("#switch").innerText(),/Uji alur riset/);
+    await page.goForward();
+    await page.getByRole("heading",{name:"Overview"}).waitFor();
+    assert.equal(page.url(),projectRoute);
+    await page.reload();
+    await page.getByRole("heading",{name:"Overview"}).waitFor();
+    assert.match(await page.locator(".heading p").innerText(),/Uji alur riset/);
+    await page.locator('nav [data-a="go:search"]').click();
+    await page.getByText("Basis data ilmiah",{exact:true}).waitFor();
+    assert.equal(await page.locator('#discovery-form input[name="source"]').count(),6);
+    await page.locator('#discovery-form input[name="source"][value="Scopus"]').waitFor();
+    await page.locator('nav [data-a="go:library"]').click();
+    await page.getByText("Impor referensi",{exact:true}).click();
+    const ris = "TY  - JOUR\nTI  - Uji waktu pengukuran\nAU  - Reviewer, A\nPY  - 2024\nAB  - Participants reported improved writing outcomes four weeks after feedback. This qualitative study examined student experiences.\nER  -\n";
+    await page.locator("#files").setInputFiles({name:"pilot.ris",mimeType:"text/plain",buffer:Buffer.from(ris)});
+    await page.getByText("Impor ke pustaka",{exact:true}).click();
+    await page.locator("#papers").getByText("Uji waktu pengukuran").waitFor();
+    const csl=page.waitForEvent("download");
+    await page.getByRole("button",{name:"Ekspor CSL-JSON"}).click();
+    assert((await csl).suggestedFilename().endsWith(".json"));
+    await page.getByRole("button",{name:"Periksa duplikat"}).click();
+    await page.getByText("Belum ada kandidat dengan judul yang sama.").waitFor();
+    await page.getByRole("button",{name:"Tutup",exact:true}).click();
+    await page.locator('nav [data-a="go:ask"]').click();
+    await page.locator("#ask-papers textarea").fill("What writing outcomes were reported?");
+    await page.locator("#ask-papers [name=paper]").check();
+    await page.getByRole("button",{name:"Cari jawaban"}).click();
+    await page.locator("#ask-output blockquote").waitFor();
+    await page.locator('nav [data-a="go:metrics"]').click();
+    await page.getByRole("heading",{name:"Metrik sitasi"}).waitFor();
+    await page.locator('nav [data-a="go:explore"]').click();
+    await page.getByRole("heading",{name:"Jelajah sitasi"}).waitFor();
+    await page.locator('nav [data-a="go:matrix"]').click();
+    await page.getByRole("button",{name:"Tambah kolom",exact:true}).click();
+    await page.getByLabel("Pertanyaan atau nama kolom").fill("Ukuran sampel");
+    await page.getByLabel("Jenis jawaban").selectOption("number");
+    await page.getByLabel("Instruksi ekstraksi").fill("Ambil jumlah peserta saat awal.");
+    await page.getByRole("button",{name:"Tambahkan",exact:true}).click();
+    await page.getByRole("columnheader",{name:/Ukuran sampel/}).getByText("Angka",{exact:true}).waitFor();
+    await page.getByLabel("Filter artikel").fill("tidak-ada-artikel");
+    await page.locator("#matrix-count").getByText("0 / 1 artikel").waitFor();
+    await page.getByLabel("Filter artikel").fill("");
+    await page.getByText("Ekstrak temuan",{exact:true}).click();
+    await page.getByText("Jalankan",{exact:true}).click();
+    await page.locator("dialog").waitFor({state:"hidden"});
+    const cell=page.locator("tbody td button").first();
+    await cell.click();
+    await page.locator("#quote").fill("Participants reported improved writing outcomes four weeks after feedback.");
+    await page.locator("#value").fill("Luaran tulisan membaik pada empat minggu.");
+    await page.getByText("Simpan koreksi").click();
+    await page.locator("dialog").waitFor({state:"hidden"});
+    await page.locator('nav [data-a="go:draft"]').click();
+    await page.getByText("Usulkan draf").click();
+    await page.getByText("Jalankan",{exact:true}).click();
+    await page.getByText("Gunakan draf ini").click();
+    await page.locator("dialog").waitFor({state:"hidden"});
+    assert((await page.locator("#draft").inputValue()).includes("Uji waktu pengukuran"));
+    const dl=page.waitForEvent("download");await page.getByText("Ekspor Word").click();
+    assert((await dl).suggestedFilename().endsWith(".docx"));
+    await page.getByRole("button",{name:"Ekspor lain",exact:true}).click();
+    for(const [label,suffix] of [["PowerPoint",".pptx"],["Manuskrip LaTeX",".tex"],["Poster LaTeX"," - poster.tex"]]){
+      const download=page.waitForEvent("download");
+      await page.getByRole("button",{name:label,exact:true}).click();
+      assert((await download).suggestedFilename().endsWith(suffix));
+    }
+    await page.getByRole("button",{name:"Tutup",exact:true}).click();
+    await page.locator('nav [data-a="go:chart"]').click();
+    await page.locator('#data-chart-form [name="title"]').fill("Skor pembelajaran");
+    await page.locator('#data-chart-form [name="text"]').fill("Kelompok,Skor\nA,12\nB,-2");
+    await page.getByRole("button",{name:"Buat grafik",exact:true}).click();
+    await page.locator("#data-chart-output svg").waitFor();
+    for(const route of ["screening","appraisal","maps","similarity","ai","journal"]){
+      await page.locator('nav [data-a="go:'+route+'"]').click();
+      assert((await page.locator("#workspace").innerText()).length>70);
+    }
+    await page.locator('nav [data-a="go:screening"]').click();
+    await page.getByLabel("Cari studi").fill("tidak-ada-artikel");
+    await page.getByText("Belum ada artikel untuk tahap ini.").waitFor();
+    await page.locator('nav [data-a="go:similarity"]').click();
+    await page.getByLabel("Naskah yang diperiksa").fill("Participants reported improved writing outcomes four weeks after feedback.");
+    await page.getByRole("button",{name:"Periksa kemiripan",exact:true}).click();
+    await page.getByRole("button",{name:"Ekspor PDF",exact:true}).waitFor();
+    await page.evaluate(()=>{
+      const append=document.body.append.bind(document.body);
+      document.body.append=(...nodes)=>{
+        if(nodes[0]?.title==="Laporan PDF Litreva"){
+          window.reportHtml=nodes[0].srcdoc;
+          return;
+        }
+        append(...nodes);
+      };
+    });
+    await page.getByRole("button",{name:"Ekspor PDF",exact:true}).click();
+    const report=await browser.newPage();
+    await report.setContent(await page.evaluate(()=>window.reportHtml));
+    await report.getByRole("heading",{name:"Laporan Tes Plagiasi"}).waitFor();
+    assert.match(await report.locator("mark").first().innerText(),/Participants reported/);
+    assert.equal((await report.pdf()).subarray(0,5).toString(),"%PDF-");
+    await report.close();
+    await page.locator('nav [data-a="go:prisma"]').click();
+    const prismaDownload=page.waitForEvent("download");
+    await page.locator("#prisma-svg").click();
+    assert.equal((await prismaDownload).suggestedFilename(),"litreva-prisma.svg");
+    await page.locator('nav [data-a="go:meta"]').click();
+    await page.locator("#meta-form [name=outcome]").fill("Ukuran efek studi");
+    await page.locator("#meta-form [name=rows]").fill("Studi A; 0.2; 0.1; A\nStudi B; 0.4; 0.1; B");
+    await page.getByRole("button",{name:"Hitung meta-analisis"}).click();
+    await page.getByRole("heading",{name:"Funnel plot",exact:true}).waitFor();
+    assert.equal(await page.locator("#meta-result svg").count(),6);
+    await page.locator('nav [data-a="go:aiappraisal"]').click();
+    assert.equal(await page.locator('#appraisal-ai select[name=paper]').getAttribute("multiple"),"");
+    assert.equal(await page.locator('#appraisal-ai select[name=framework] option').count(),5);
+    await page.locator('nav [data-a="go:journal"]').click();
+    await page.reload();
+    await page.locator("#crumb").filter({hasText:"Jurnal tujuan"}).waitFor();
+    await page.setViewportSize({width:390,height:844});
+    await page.locator("#menu").click();
+    await page.locator('nav [data-a="go:home"]').click();
+    await page.getByRole("heading",{name:"Home",exact:true}).waitFor();
+    assert.equal(new URL(page.url()).hash,"#home");
+    await page.reload();
+    await page.getByRole("heading",{name:"Home",exact:true}).waitFor();
+    await activeCard.getByText("Proyek aktif",{exact:true}).waitFor();
+    await page.locator("#menu").click();
+    await page.locator('nav [data-a="go:overview"]').click();
+    await page.getByRole("heading",{name:"Overview",exact:true}).waitFor();
+    assert.match(await page.locator(".heading p").innerText(),/Uji alur riset/);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.screenshot({path:path.join(os.tmpdir(),"litreva-mobile.png")});
+    const originalId=new URL(page.url()).hash.split("/")[1];
+    await page.setViewportSize({width:1440,height:960});
+    await page.locator('nav [data-a="go:home"]').click();
+    await page.getByRole("heading",{name:"Home",exact:true}).waitFor();
+    const originalCard=page.locator("article").filter({has:page.locator('[data-a="open:'+originalId+'"]')});
+    await originalCard.getByRole("button",{name:"Kelola",exact:true}).click();
+    const backups=[];
+    for(const [label,format] of [["Ekspor JSON","json"],["Ekspor Markdown","md"]]){
+      const waiting=page.waitForEvent("download");
+      await page.getByRole("button",{name:label,exact:true}).click();
+      const result=await waiting;
+      assert(result.suggestedFilename().endsWith("."+format));
+      backups.push({name:"test."+format,mimeType:"application/octet-stream",buffer:fs.readFileSync(await result.path())});
+    }
+    assert.match(backups[1].buffer.toString(),/# Uji alur riset/);
+    await page.getByRole("button",{name:"Hapus proyek",exact:true}).click();
+    await page.getByRole("button",{name:"Pindahkan ke sampah",exact:true}).click();
+    await originalCard.waitFor({state:"detached"});
+    assert.equal((await page.request.get(base+"/api/project/"+originalId)).status(),404);
+    await page.getByRole("button",{name:"Sampah Proyek",exact:true}).click();
+    await page.getByRole("button",{name:"Pulihkan",exact:true}).click();
+    await originalCard.waitFor();
+    await page.getByText("Sampah Proyek kosong.",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Tutup",exact:true}).click();
+    const copyIds=new Set();
+    for(const file of backups){
+      await page.getByRole("button",{name:"Impor proyek",exact:true}).click();
+      await page.locator("#project-file").setInputFiles(file);
+      await page.getByRole("button",{name:"Impor dan buka proyek",exact:true}).click();
+      await page.getByRole("heading",{name:"Overview",exact:true}).waitFor();
+      const copyId=new URL(page.url()).hash.split("/")[1];
+      const copy=await (await page.request.get(base+"/api/project/"+copyId)).json();
+      assert.notEqual(copyId,originalId);
+      assert(copy.draft.includes("Uji waktu pengukuran"));
+      assert(copy.papers.some(paper=>paper.title==="Uji waktu pengukuran"));
+      copyIds.add(copyId);
+      await page.locator('nav [data-a="go:home"]').click();
+      await page.getByRole("heading",{name:"Home",exact:true}).waitFor();
+    }
+    assert.equal(copyIds.size,2);
+    const profilePage=await browser.newPage({viewport:{width:692,height:754}});
+    try{
+      await profilePage.route("**/api/team/status",route=>route.fulfill({json:{enabled:true,user:{name:"Peneliti uji"}}}));
+      await profilePage.route("**/api/orcid/status",route=>route.fulfill({json:{configured:false,profile:{
+        name:"Peneliti uji",orcid:"0009-0002-6792-3718",emails:["private@example.test"],
+        keywords:["Pendidikan klinis"],works:[{title:"Studi pendidikan terdahulu",year:"2025",doi:"10.1234/test"}]
+      }}}));
+      await profilePage.goto(base+"/#profile");
+      await profilePage.getByRole("heading",{name:"Profil Peneliti",exact:true}).waitFor();
+      await profilePage.getByLabel(/Studi pendidikan terdahulu/).check();
+      await profilePage.getByRole("button",{name:"Siapkan prompt artikel"}).click();
+      await profilePage.locator("#research-prompt").waitFor();
+      const prompt=await profilePage.locator("#research-prompt").inputValue();
+      assert.match(prompt,/Pendidikan klinis/);
+      assert.match(prompt,/Studi pendidikan terdahulu.*10\.1234\/test/);
+      assert(!prompt.includes("private@example.test"));
+      assert.equal(new URL(profilePage.url()).hash,"#home");
+    }finally{await profilePage.close();}
+    const aiPage=await browser.newPage();
+    try{
+      const created=await (await aiPage.request.post(base+"/api/new",{data:{name:"Batch AI uji"}})).json();
+      const papers=["paper-a","paper-b"].map((id,i)=>({id,title:"Studi batch "+(i+1),role:"evidence",
+        pages:["There were 38 participants in the trial."],abstract:"Participants were followed."}));
+      const imported=await aiPage.request.post(base+"/api/import",{data:{id:created.id,rev:created.rev,papers}});
+      assert.equal(imported.status(),200);
+      await aiPage.route("**/api/projects",async route=>{
+        const response=await route.fetch();
+        await route.fulfill({response,json:{...(await response.json()),ai:true,provider:"model-uji"}});
+      });
+      await aiPage.route("**/api/appraisal",async route=>{
+        const id=route.request().postDataJSON().paper_id;
+        assert(papers.some(paper=>paper.id===id));
+        await route.fulfill({json:{model:"model-uji",pages_examined:1,pages_total:1,items:[
+          {domain:"Randomisasi",verdict:"inconclusive",reason:"Rincian pengacakan belum tersedia.",page:1,quote:papers[0].pages[0]}
+        ]}});
+      });
+      await aiPage.goto(base+"/#project/"+created.id+"/aiappraisal");
+      await aiPage.locator('#appraisal-ai select[name=paper]').selectOption(papers.map(paper=>paper.id));
+      await aiPage.locator('#appraisal-ai [name=outcome]').fill("Luaran uji");
+      await aiPage.locator('#appraisal-ai [name=consent]').check();
+      await aiPage.getByRole("button",{name:"Usulkan penilaian",exact:true}).click();
+      const reviews=aiPage.locator("#appraisal-ai-output form");
+      await reviews.nth(1).waitFor();
+      for(let i=0;i<2;i++){
+        await reviews.first().getByLabel("Versi instrumen yang kamu pakai").fill("Versi uji");
+        await reviews.first().getByRole("button",{name:"Sahkan penilaian",exact:true}).click();
+        await aiPage.locator("#appraisal-ai-history summary").filter({hasText:"Studi batch "+(i+1)}).waitFor();
+      }
+      const saved=await (await aiPage.request.get(base+"/api/project/"+created.id)).json();
+      assert.deepEqual(saved.methods.aiAppraisal.map(record=>record.paper_id),papers.map(paper=>paper.id));
+    }finally{await aiPage.close();}
+    assert.deepEqual(errors,[]);
+    console.log("PASS appearance, desktop + mobile, project, import, extract, edit evidence, draft, Word download, six review modules, persistence.");
+  } finally {await browser.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});

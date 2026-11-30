@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Litreva, ruang kerja untuk merancang proyek tinjauan literatur.">
+  <title>Litreva · Ruang kerja riset</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./workspace.js" defer></script>
+</head>
+<body>
+  <header><a class="brand" href="./"><img src="./litreva-mark.svg" alt="" width="32" height="32">Litreva</a>
+    <a href="https://github.com/kazadarojat/litreva#menjalankan-litreva-lengkap">Aplikasi lengkap</a></header>
+  <main>
+    <section class="intro">
+      <h1>Apa yang ingin kamu teliti?</h1>
+      <p>Rancang pertanyaan riset, simpan kerangka, dan tulis draf. Proyek disimpan di browser ini dan dapat diekspor untuk dibuka di Litreva lokal.</p>
+      <p class="muted">Login ORCID, Scopus, dan ekstraksi AI tersedia di aplikasi lengkap.</p>
+    </section>
+    <div class="workspace">
+      <aside aria-labelledby="projects-title">
+        <h2 id="projects-title">Proyek</h2>
+        <button id="new" type="button">＋ Proyek baru</button>
+        <ul id="projects"></ul>
+      </aside>
+      <section class="editor" aria-labelledby="editor-title">
+        <h2 id="editor-title">Rancangan artikel</h2>
+        <form id="project">
+          <label>Nama proyek<input name="name" required maxlength="160"></label>
+          <label>Pertanyaan riset<textarea name="question" rows="2" maxlength="2000"></textarea></label>
+          <label>Kerangka<textarea name="outline" rows="5" maxlength="10000"></textarea></label>
+          <label>Draf manuskrip<textarea name="draft" rows="8"></textarea></label>
+          <div class="actions">
+            <button class="primary" type="submit">Simpan proyek</button>
+            <button type="button" data-export="json">Ekspor JSON</button>
+            <button type="button" data-export="md">Ekspor Markdown</button>
+          </div>
+        </form>
+        <p id="status" role="status"></p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

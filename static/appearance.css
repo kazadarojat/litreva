@@ -1,0 +1,227 @@
+:root {
+  --brand-deep: #047A6B;
+  --brand-primary: #10B981;
+  --brand-mint: #34D399;
+  --brand-pale: #D1FAE5;
+  --brand-charcoal: #1F2937;
+  --brand-canvas: #F8FAFC;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 16px;
+  --space-4: 24px;
+  --space-5: 32px;
+  --space-6: 48px;
+  color-scheme: light;
+  --ink: light-dark(var(--brand-charcoal), #edf3ee);
+  --muted: light-dark(#475569, #b7c8c0);
+  --green: light-dark(var(--brand-deep), #a1dfca);
+  --edge: light-dark(#e2e8f0, #3d514a);
+  --paper: light-dark(var(--brand-canvas), #14211e);
+  --surface: light-dark(#fff, #1e302a);
+  --sidebar: light-dark(#fff, #192923);
+  --soft: light-dark(var(--brand-canvas), #263c34);
+  --active: light-dark(var(--brand-pale), #304b40);
+  --control: light-dark(#9db6b1, #647b70);
+  --action: light-dark(var(--brand-deep), #a1dfca);
+  --action-ink: light-dark(#fff, #102e25);
+  --notice: light-dark(#f5f1e4, #393322);
+  --warning: light-dark(#804918, #f4cb89);
+  --ui-font: Manrope, "Segoe UI", Arial, sans-serif;
+  --reading-font: var(--ui-font);
+  --scale: 1;
+  --workspace-width: 1480px;
+  --panel-pad: var(--space-4);
+  --row-pad: var(--space-2);
+  --nav-pad: var(--space-2);
+  --control-pad: var(--space-2);
+  font-size: calc(16px * var(--scale));
+  font-family: var(--ui-font);
+}
+
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="system"] { color-scheme: light dark; }
+:root[data-theme="sepia"] {
+  --ink:#372b21;
+  --muted:#665445;
+  --green:#6d451f;
+  --edge:#dfcdba;
+  --paper:#f5ebda;
+  --surface:#fcf5e7;
+  --sidebar:#eee0ca;
+  --soft:#f1e5d2;
+  --active:#e7d4b8;
+  --control:#b9a286;
+  --action:#704a26;
+  --notice:#f4e2bc;
+}
+:root[data-theme="ocean"] {
+  --ink:#172e44; --muted:#4c6478; --green:#165487; --action:#165487; --paper:#edf5fc;
+  --surface:#fafdff; --sidebar:#e3eef8; --soft:#e4f1fb; --active:#cce3f5; --edge:#cddfed; --control:#9ab9d1;
+}
+:root[data-theme="lavender"] {
+  --ink:#372844; --muted:#63536f; --green:#644084; --action:#644084; --paper:#f6f1fb;
+  --surface:#fdfaff; --sidebar:#eee5f7; --soft:#f0e8f8; --active:#e6d7f3; --edge:#e1d1ed; --control:#ba9fcd;
+}
+:root[data-theme="rose"] {
+  --ink:#462732; --muted:#6c4d59; --green:#873a56; --action:#873a56; --paper:#fbf1f3;
+  --surface:#fffbfc; --sidebar:#f6e6eb; --soft:#f8e9ed; --active:#f3d9e3; --edge:#ecd4dc; --control:#c8a0ae;
+}
+:root[data-theme="slate"] {
+  color-scheme:dark;
+  --ink:#e9edf7; --muted:#b9c3d7; --green:#bac9fb; --action:#bac9fb; --paper:#191d29;
+  --surface:#222838; --sidebar:#1c2230; --soft:#2b3346; --active:#35405b; --edge:#3e4962; --control:#6d7d9e;
+}
+:root[data-accent="blue"] {--accent:light-dark(#18578b,#a9d5ff)}
+:root[data-accent="teal"] {--accent:light-dark(#166554,#9cdec9)}
+:root[data-accent="violet"] {--accent:light-dark(#633b90,#d5bbff)}
+:root[data-accent="rose"] {--accent:light-dark(#8c3654,#ffc3d6)}
+:root[data-accent="amber"] {--accent:light-dark(#80500d,#ffcf83)}
+:root[data-accent="slate"] {--accent:light-dark(#47566e,#c5d1e8)}
+:root[data-accent]:not([data-accent="auto"]) {--green:var(--accent); --action:var(--accent)}
+
+:root[data-font="sans"] { --ui-font: "Segoe UI", Arial, sans-serif; }
+:root[data-font="serif"] { --ui-font: Georgia, serif; }
+:root[data-font="mono"] {
+  --ui-font: Consolas, "Courier New", monospace;
+  --reading-font: var(--ui-font);
+}
+:root[data-font="arial"] {--ui-font:Arial,sans-serif}
+:root[data-font="verdana"] {--ui-font:Verdana,sans-serif}
+:root[data-font="tahoma"] {--ui-font:Tahoma,sans-serif}
+:root[data-font="calibri"] {--ui-font:Calibri,"Segoe UI",sans-serif}
+:root[data-font="cambria"] {--ui-font:Cambria,Georgia,serif}
+:root[data-font="times"] {--ui-font:"Times New Roman",serif}
+:root[data-font="palatino"] {--ui-font:"Palatino Linotype",Palatino,Georgia,serif}
+:root[data-font="courier"] {--ui-font:"Courier New",monospace}
+:root[data-font="poppins"] {--ui-font:Poppins,"Segoe UI",sans-serif}
+:root[data-font="dmSans"] {--ui-font:"DM Sans","Segoe UI",sans-serif}
+:root[data-font="inter"] {--ui-font:Inter,"Segoe UI",sans-serif}
+:root[data-font="openSans"] {--ui-font:"Open Sans","Segoe UI",sans-serif}
+:root[data-font="sourceSans"] {--ui-font:"Source Sans 3","Segoe UI",sans-serif}
+:root:is([data-font="arial"],[data-font="verdana"],[data-font="tahoma"],[data-font="calibri"],
+  [data-font="cambria"],[data-font="times"],[data-font="palatino"],[data-font="courier"],[data-font="poppins"],
+  [data-font="dmSans"],[data-font="inter"],[data-font="openSans"],[data-font="sourceSans"]) {--reading-font:var(--ui-font)}
+:root[data-size="large"] { --scale: 1.125; }
+:root[data-size="larger"] { --scale: 1.25; }
+:root[data-width="wide"] { --workspace-width: none; }
+:root[data-density="compact"] {
+  --panel-pad: 13px;
+  --row-pad: 6px;
+  --nav-pad: 5px;
+  --control-pad: 6px;
+}
+:root[data-density="relaxed"] {
+  --panel-pad: 26px;
+  --row-pad: 15px;
+  --nav-pad: 12px;
+  --control-pad: 12px;
+}
+
+#workspace { max-width: var(--workspace-width); }
+aside { background: var(--sidebar); }
+#sidebar { scrollbar-width: none; }
+.brand {
+  gap:var(--space-2);margin:0 0 var(--space-5);padding-inline:var(--space-3);
+  color:var(--ink);font:800 1.75rem/1 var(--ui-font);letter-spacing:-.045em;
+}
+.brand .brandmark {display:block;width:32px;height:32px;object-fit:contain;background:none;border-radius:0;}
+.icon .icon-accent {stroke:light-dark(var(--brand-primary),var(--brand-mint))}
+.local i {background:var(--brand-primary)}
+.navitem { color: var(--muted); padding-block: var(--nav-pad); }
+.navitem.on, .account { color: var(--green); background: var(--active); }
+.project-switch, .shortcut, .btn, .tool, .mini, dialog, input, textarea, select {
+  background: var(--surface);
+  border-color: var(--control);
+}
+.project-switch { min-width: 0; }
+.workspace-menu-anchor { margin-inline-start: auto; position: relative; }
+#workspace-menu {
+  position: absolute;
+  z-index: 4;
+  inset-block-start: calc(100% + var(--space-2));
+  inset-inline-end: 0;
+  width: min(16rem, calc(100vw - 2rem));
+  max-height: 65dvh;
+  overflow: auto;
+  padding: var(--space-2);
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: var(--space-2);
+  box-shadow: 0 8px 24px #0002;
+}
+#workspace-menu > strong { display: block; padding: var(--space-2) var(--space-3); }
+#workspace-menu .stack { gap: 0; }
+#workspace-menu .navitem:hover { background: var(--soft); }
+.project-switch span { min-width: 0; overflow-wrap: anywhere; }
+.project-switch[aria-expanded="true"] { margin-bottom: var(--space-2); }
+#project-picker { border: 1px solid var(--edge); border-radius: var(--space-2); padding: var(--space-1); background: var(--surface); margin-bottom: var(--space-2); }
+.project-picker-list { max-height: min(13rem, 34dvh); overflow: auto; overscroll-behavior: contain; }
+#project-picker .navitem { overflow-wrap: anywhere; }
+#project-picker .navitem[aria-current="true"] { background: var(--active); }
+#project-picker small { display: block; color: var(--muted); }
+#project-picker > .mini { margin: var(--space-1); }
+.shortcut, .panel, .lm .panel { border-color: var(--edge); }
+.panel, .lm .panel, .la .panel, dialog { background: var(--surface); }
+.panel, .lm .panel, .la .panel { padding: var(--panel-pad); }
+.paperrow .reficon, .lm .lm-empty, .lm .lm-quote, .lm .lm-table th, .la blockquote { background: var(--soft); }
+.lm .muted, .lm .lm-empty, .lm .lm-table th, .la .la-meta, .tag { color: var(--muted); }
+.lm .lm-table :is(td,th), .la .la-item { border-color: var(--edge); }
+.lm .btn, .lm .lm-field :is(input,textarea,select), .la :is(input,textarea,select) {
+  background: var(--surface);
+  border-color: var(--control);
+}
+.lm .lm-tabs .btn[aria-current=true] { background: var(--active); border-color: var(--control); }
+.primary, .btn.primary, .lm .primary {
+  background: var(--action);
+  color: var(--action-ink);
+  border-color: var(--action);
+}
+.lm a, .lm .lm-score { color: var(--green); }
+.lm mark { color: #2b2314; }
+.notice { background: var(--notice); }
+.la .warn { color: var(--warning); }
+.brand, .brandmark, .account, .heading h1, .feature h2, .section-head h2, .panel h2, .editor, .paperrow b, .mono, pre {
+  font-family: var(--reading-font);
+}
+.navlabel, .eyebrow { font-family: var(--ui-font); }
+.navitem, .tag, .btn, .primary, .tool, .field, label, .feature p, table { font-size: .875rem; }
+header, .project-switch, .shortcut small, th, .thin { font-size: .8125rem; }
+.mini, .local, .account { font-size: .75rem; }
+.editor, .paperrow b { font-size: 1.0625rem; }
+.mono, pre, .shortcut b { font-size: .9375rem; }
+.section-head h2, .panel h2 { font-size: 1.5rem; }
+.heading h1 { font-size: clamp(1.875rem, 3vw, 2.875rem); }
+.feature h2 { font-size: clamp(1.8125rem, 3.4vw, 3.1875rem); }
+:root[data-theme="light"] #sidebar {padding-top:var(--space-5)}
+:root[data-theme="light"] #workspace {padding-block:var(--space-5) var(--space-6)}
+:root[data-theme="light"] .heading h1,
+:root[data-theme="light"] .chat-intro h2 {font-size:clamp(2rem,3.2vw,2.5rem);font-weight:700;letter-spacing:-.035em}
+:root[data-theme="light"] :is(.panel,.section-head) h2 {font-size:clamp(1.25rem,2vw,1.5rem);font-weight:600}
+:root[data-theme="light"] .panel,
+:root[data-theme="light"] .chat-composer,
+:root[data-theme="light"] .chat-starters section {border-radius:var(--space-3)}
+:root[data-theme="light"] :is(.actions,.stack,.grid,.home-app-grid,.chat-starters) {gap:var(--space-2)}
+:root[data-theme="light"] .home-apps-heading {gap:var(--space-3)}
+:root[data-theme="light"] :is(.btn,.primary,.navitem,input,textarea,select) {border-radius:var(--space-2)}
+:root[data-theme="light"] :is(button,a,input,textarea,select):focus-visible {outline:2px solid var(--brand-deep);outline-offset:3px}
+:root[data-theme="light"] .chat-composer textarea:focus-visible {outline:none}
+:root[data-theme="light"] :is(.thin,.project-switch small,.paperrow small) {font-size:.75rem}
+td, th, .lm .lm-table :is(td,th) { padding-block: var(--row-pad); }
+.paperrow { padding-block: calc(var(--row-pad) + 4px); }
+input, textarea, select, .lm .lm-field :is(input,textarea,select), .la :is(input,textarea,select) {
+  padding-block: var(--control-pad);
+}
+
+.appearance-preview {
+  padding: var(--panel-pad);
+  border-radius: 7px;
+  border: 1px solid var(--edge);
+  background: var(--soft);
+}
+.appearance-preview strong { font: 1.375rem var(--reading-font); }
+.appearance-preview p, #appearance-status { margin: 4px 0 0; }
+
+@media (max-width: 760px) {
+  :root[data-density="standard"] { --panel-pad: var(--space-3); }
+  .heading h1 { font-size: 2.0625rem; }
+}

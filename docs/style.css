@@ -1,0 +1,26 @@
+:root { color-scheme: light; font: 16px/1.55 system-ui, sans-serif; color: #1f2937; background: #f8fafc; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px max(16px, calc((100vw - 1056px) / 2)); background: white; border-bottom: 1px solid #e2e8f0; }
+a { color: #047a6b; }
+.brand { display: flex; align-items: center; gap: 8px; color: #1f2937; text-decoration: none; font-size: 1.4rem; font-weight: 750; }
+main { max-width: 1088px; padding: 40px 16px; margin: auto; }
+.intro { max-width: 720px; margin-bottom: 32px; }
+h1 { margin: 0; font-size: clamp(2rem, 5vw, 3rem); line-height: 1.12; letter-spacing: -.04em; }
+h2 { margin: 0 0 16px; font-size: 1.25rem; }
+.muted { color: #475569; }
+.workspace { display: grid; grid-template-columns: minmax(0, 224px) minmax(0, 1fr); gap: 16px; align-items: start; }
+aside, .editor { background: white; border: 1px solid #dce5e9; border-radius: 16px; padding: 20px; min-width: 0; }
+label { display: grid; gap: 4px; font-weight: 600; }
+form { display: grid; gap: 16px; }
+button, input, textarea { font: inherit; color: inherit; border: 1px solid #9bb5b1; border-radius: 8px; padding: 8px 12px; background: white; min-width: 0; }
+textarea { resize: vertical; }
+button { cursor: pointer; }
+button:hover, button[aria-current="true"] { background: #d1fae5; }
+.primary, .primary:hover { background: #047a6b; color: #fff; }
+:focus-visible { outline: 2px solid #047a6b; outline-offset: 3px; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+#projects { list-style: none; padding: 0; }
+#projects button { margin-bottom: 4px; width: 100%; overflow-wrap: anywhere; text-align: left; }
+#status { color: #475569; min-height: 1.55em; margin: 12px 0 0; }
+@media (max-width: 640px) { .workspace { grid-template-columns: 1fr; } }
