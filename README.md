@@ -1,4 +1,4 @@
-![Litreva Research Workspace](assets/litreva-readme-banner.svg)
+<img width="1672" height="941" alt="image" src="https://github.com/user-attachments/assets/fd1dfee4-1b66-4521-98c8-473d31c34c0c" />
 
 # Menggunakan Litreva
 
