@@ -1,3 +1,5 @@
+![Litreva Research Workspace](assets/litreva-readme-banner.svg)
+
 # Menggunakan Litreva
 
 [Buka Litreva di GitHub Pages](https://kazadarojat.github.io/litreva/). Edisi web memakai antarmuka yang sama dengan aplikasi lokal. Proyek, rancangan, dan draf disimpan di browser. Cadangan JSON atau Markdown tanpa lampiran PDF dapat dipindahkan antar edisi.
