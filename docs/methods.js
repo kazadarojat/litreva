@@ -69,6 +69,30 @@
   }
   const normal = value => String(value).normalize("NFKC").toLocaleLowerCase().replace(/\s+/gu, " ").trim();
   const words = text => [...String(text).matchAll(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu)].map(m => ({s:m.index, e:m.index + m[0].length, word:normal(m[0])}));
+  function screeningPriority(papers, decision) {
+    const samples={include:0,exclude:0}, vocabulary=new Map();
+    const records=papers.map(paper=>({paper,vote:decision(paper),
+      terms:new Set(words([paper.title,paper.abstract].join(" ")).map(item=>item.word).filter(word=>word.length>=4))}));
+    for(const {terms,vote} of records){
+      if(!Object.hasOwn(samples,vote))continue;
+      samples[vote]++;
+      for(const term of terms){
+        if(!vocabulary.has(term))vocabulary.set(term,{include:0,exclude:0});
+        vocabulary.get(term)[vote]++;
+      }
+    }
+    if(!samples.include||!samples.exclude)return null;
+    return new Map(records.map(({paper,terms})=>{
+      let score=0, matched=0;
+      for(const term of terms){
+        const frequencies=vocabulary.get(term);
+        if(!frequencies)continue;
+        score+=frequencies.include/samples.include-frequencies.exclude/samples.exclude;
+        matched++;
+      }
+      return [paper.id,matched?score/matched:0];
+    }));
+  }
   function screening(api) {
     const {root, methods, papers, persist} = api;
     methods.protocols ||= [];
@@ -81,7 +105,8 @@
       field("Identitas lokal",'<select id="lm-reviewer"><option value="A">Reviewer A</option><option value="B">Reviewer B</option><option value="R">Penyelesai konflik</option></select>') +
       field("Cari studi",'<input type="search" id="lm-screen-search" placeholder="Judul, penulis, abstrak, atau tag">')+
       field("Status antrean",'<select id="lm-screen-queue"><option value="all">Semua</option>'+Object.entries(humanDecision).map(([v,label])=>option(v,label,null)).join("")+'</select>')+
-      '</div><div id="lm-worklist"></div></section><section class="panel"><h2>Alur seleksi</h2><div id="lm-flow"></div></section>';
+      field("Urutan",'<select id="lm-screen-order"><option value="">Urutan pustaka</option><option value="priority">Prioritas dari keputusan saya</option></select>')+
+      '</div><p id="lm-priority-note" role="status"></p><div id="lm-worklist"></div></section><section class="panel"><h2>Alur seleksi</h2><div id="lm-flow"></div><div><button class="btn" id="lm-screen-report">Cetak laporan seleksi</button></div></section>';
     const q = selector => root.querySelector(selector);
     q("#lm-protocol").onsubmit = async event => {
       event.preventDefault();
@@ -91,6 +116,17 @@
       if(await persist()) screening(api);
     };
     function get(paper, stage) { return methods.screen[JSON.stringify([paper.id,stage])]; }
+    q("#lm-screen-report").onclick=()=>{
+      const rows=papers.flatMap(paper=>["abstract","full"].flatMap(stage=>{
+        const record=get(paper,stage);
+        if(!record)return [];
+        const status=due(record);
+        const reasons=[record.resolution,...Object.values(record.votes||{})].filter(entry=>entry?.reason)
+          .map(entry=>entry.reviewer+": "+entry.reason).join(" · ");
+        return [[paper.title,stage==="abstract"?"Judul dan abstrak":"Teks lengkap",humanDecision[status],reasons].map(escape)];
+      }));
+      printReport("Laporan seleksi studi",api.p.name,table(["Artikel","Tahap","Status","Alasan"],rows));
+    };
     function redraw() {
       const stage = q("#lm-stage").value, reviewer = q("#lm-reviewer").value;
       const eligible = papers.filter(p => stage === "abstract" || due(get(p,"abstract")) === "include");
@@ -101,6 +137,11 @@
         return (reviewer!=="R"||decision==="conflict")&&(status==="all"||decision===status)
           &&[p.title,p.abstract,p.authors,...arr(p.tags)].some(value=>String(value||"").toLocaleLowerCase().includes(query));
       });
+      const priority=q("#lm-screen-order").value==="priority"&&reviewer!=="R";
+      const votes=paper=>get(paper,stage)?.votes?.[reviewer]?.vote;
+      const scores=priority?screeningPriority(eligible,votes):null;
+      if(scores)queue.sort((a,b)=>Number(Boolean(votes(a)))-Number(Boolean(votes(b)))||scores.get(b.id)-scores.get(a.id));
+      q("#lm-priority-note").textContent=priority?(scores?"Artikel tanpa keputusan diurutkan dengan membandingkan istilah judul dan abstrak dari keputusan Anda.":"Simpan minimal satu keputusan sertakan dan satu keluarkan untuk menyusun prioritas."):"";
       q("#lm-worklist").innerHTML = !queue.length ? empty(reviewer === "R" ? "Belum ada konflik terbuka pada tahap ini." : "Belum ada artikel untuk tahap ini.") :
         '<form id="lm-vote" class="lm-form">'+field("Publikasi",'<select name="paper">'+papersOptions(queue)+'</select>')+'<div id="lm-vote-detail"></div></form>';
       const form = q("#lm-vote");
@@ -142,7 +183,7 @@
       const flows = [["Rekaman dalam pustaka", papers], ["Lolos judul dan abstrak", titlePassed],["Eksklusi judul dan abstrak",papers.filter(p => due(get(p,"abstract")) === "exclude")],...["unavailable","exclude","include"].map(v => ["Teks lengkap · "+humanDecision[v],titlePassed.filter(p => due(get(p,"full")) === v)])];
       q("#lm-flow").innerHTML = flows.map(([label,items])=>'<details><summary>'+escape(label)+' ('+items.length+')</summary><ul>'+items.map(p=>'<li>'+escape(p.title)+'</li>').join("")+'</ul></details>').join("");
     }
-    q("#lm-stage").onchange = q("#lm-reviewer").onchange = q("#lm-screen-queue").onchange = q("#lm-screen-search").oninput = redraw; redraw();
+    q("#lm-stage").onchange = q("#lm-reviewer").onchange = q("#lm-screen-queue").onchange = q("#lm-screen-order").onchange = q("#lm-screen-search").oninput = redraw; redraw();
   }
   const tools = {
     "RoB 2":"https://www.riskofbias.info/welcome/rob-2-0-tool",
@@ -265,6 +306,162 @@
         const weight=settings.counting==="fractional"?ids.reduce((sum,id)=>sum+1/(members[id].length-1),0):ids.length;
         return {a,b,weight,papers:ids};}).filter(e=>valid.has(e.a)&&valid.has(e.b)).sort((a,b)=>b.weight-a.weight||a.a.localeCompare(b.a)||a.b.localeCompare(b.b))};
   }
+  function normalizeNetwork(graph,method) {
+    if(!["association","cosine"].includes(method))return graph;
+    const degree=new Map();
+    for(const {a,b,weight} of graph.edges){
+      degree.set(a,(degree.get(a)||0)+weight);
+      degree.set(b,(degree.get(b)||0)+weight);
+    }
+    const gross=[...degree.values()].reduce((sum,value)=>sum+value,0);
+    return {...graph,edges:graph.edges.map(edge=>{
+      const a=degree.get(edge.a),b=degree.get(edge.b);
+      const weight=method==="association"?edge.weight*gross/(a*b):edge.weight/Math.sqrt(a*b);
+      return {...edge,weight:Number.isFinite(weight)&&weight>0?weight:edge.weight};
+    })};
+  }
+  function clusterNetwork(graph,resolution=1) {
+    const neighbors=new Map(graph.nodes.map(node=>[node.label,new Map()]));
+    for(const {a,b,weight} of graph.edges){
+      if(!neighbors.has(a)||!neighbors.has(b)||!Number.isFinite(weight)||weight<=0)continue;
+      for(const [from,to] of [[a,b],[b,a]]){
+        const adjacent=neighbors.get(from);
+        adjacent.set(to,(adjacent.get(to)||0)+weight);
+      }
+    }
+    const degree=new Map([...neighbors].map(([name,adjacent])=>[name,[...adjacent.values()].reduce((a,b)=>a+b,0)]));
+    const fullWeight=[...degree.values()].reduce((a,b)=>a+b,0);
+    const assignment=new Map(graph.nodes.map((node,index)=>[node.label,index]));
+    const totals=graph.nodes.map(node=>degree.get(node.label));
+    if(fullWeight)for(let pass=0;pass<12;pass++){
+      let moved=false;
+      for(const node of graph.nodes){
+        const source=assignment.get(node.label),d=degree.get(node.label);
+        if(!d)continue;
+        totals[source]-=d;
+        const strengths=new Map();
+        for(const [neighbor,weight] of neighbors.get(node.label)){
+          const group=assignment.get(neighbor);
+          strengths.set(group,(strengths.get(group)||0)+weight);
+        }
+        const score=group=>(strengths.get(group)||0)-resolution*d*totals[group]/fullWeight;
+        let target=source;
+        for(const group of strengths.keys())if(score(group)>score(target)+1e-9)target=group;
+        totals[target]+=d;
+        if(target!==source){assignment.set(node.label,target);moved=true;}
+      }
+      if(!moved)break;
+    }
+    const ordered=new Map();
+    return new Map([...assignment].map(([label,group])=>{
+      if(!ordered.has(group))ordered.set(group,ordered.size+1);
+      return [label,ordered.get(group)];
+    }));
+  }
+  function vosFiles(graph,groups){
+    const ids=new Map(graph.nodes.map((node,index)=>[node.label,index+1]));
+    const clusters=new Set(groups.values()).size<=1000;
+    const map=[["id","label",...(clusters?["cluster"]:[]),"weight<Documents>"].join("\t")];
+    for(const node of graph.nodes){
+      const label=String(node.label).replace(/[\r\n\t]+/g," ").replace(/"/g,'""');
+      map.push([ids.get(node.label),'"'+label+'"',...(clusters?[groups.get(node.label)]:[]),node.count].join("\t"));
+    }
+    const links=new Map();
+    for(const edge of graph.edges){
+      const a=ids.get(edge.a),b=ids.get(edge.b);
+      if(!a||!b||a===b||!Number.isFinite(edge.weight)||edge.weight<=0)continue;
+      const link=[Math.min(a,b),Math.max(a,b)].join("\t");
+      links.set(link,(links.get(link)||0)+edge.weight);
+    }
+    return {map:map.join("\n")+"\n",network:[...links].map(([link,value])=>link+"\t"+value).join("\n")+"\n"};
+  }
+  function vosViewerData(graph){
+    const ids=new Map(graph.nodes.map((node,index)=>[node.label,index+1]));
+    const years=new Map(graph.corpus.map(record=>[record.id,Number(record.year)]));
+    const items=graph.nodes.map(node=>{
+      const dates=node.papers.map(id=>years.get(id)).filter(year=>Number.isFinite(year)&&year>0);
+      return {id:ids.get(node.label),label:node.label,weights:{Documents:node.count},
+        ...(dates.length?{scores:{"Avg. pub. year":dates.reduce((a,b)=>a+b,0)/dates.length}}:{})};
+    });
+    const links=new Map();
+    for(const edge of graph.edges){
+      const a=ids.get(edge.a),b=ids.get(edge.b);
+      if(!a||!b||a===b||!Number.isFinite(edge.weight)||edge.weight<=0)continue;
+      const source_id=Math.min(a,b),target_id=Math.max(a,b),key=source_id+":"+target_id;
+      links.set(key,{source_id,target_id,strength:(links.get(key)?.strength||0)+edge.weight});
+    }
+    return {network:{items,links:[...links.values()]}};
+  }
+  function readVosFiles(mapText,networkText){
+    const lines=value=>String(value||"").replace(/^\uFEFF/,"").split(/\r?\n/).filter(line=>line.trim());
+    const map=lines(mapText), links=lines(networkText);
+    const split=line=>line.split("\t").map(value=>value.trim().replace(/^"(.*)"$/,"$1").replace(/""/g,'"'));
+    const heading=split(map.shift()||"").map(value=>value.toLowerCase());
+    const columns=["id","label","weight<documents>","cluster"].map(value=>heading.indexOf(value));
+    if(columns[0]<0||columns[1]<0||!map.length||map.length>10000||links.length>150000)
+      throw Error("Gunakan map TSV berkolom id dan label, maksimal 10.000 simpul dan 150.000 hubungan.");
+    const names=new Map(), seen=new Set();
+    const nodes=map.map(line=>{
+      const parts=split(line),id=parts[columns[0]],label=parts[columns[1]];
+      if(!id||!label||names.has(id)||seen.has(label))throw Error("ID dan label simpul harus terisi dan unik.");
+      names.set(id,label);seen.add(label);
+      const count=Number(parts[columns[2]]??1),cluster=Number(parts[columns[3]]);
+      return {label,count:Number.isFinite(count)&&count>=0?count:1,papers:[],
+        cluster:Number.isInteger(cluster)&&cluster>=1&&cluster<=1000?cluster:undefined};
+    });
+    const edges=links.map(line=>{
+      const [source,target,value]=split(line),a=names.get(source),b=names.get(target),weight=Number(value??1);
+      if(!a||!b||a===b||!Number.isFinite(weight)||weight<=0)throw Error("ID atau bobot hubungan VOSviewer tidak valid.");
+      return {a,b,weight,papers:[]};
+    });
+    return {source:"VOSviewer TSV",version:1,created:stamp(),settings:{mode:"imported"},corpus:[],nodes,edges};
+  }
+  function networkPositions(nodes,edges){
+    const target=new Map(nodes.map((node,index)=>{
+      const angle=index*2.399963229728653,r=20+125*Math.sqrt(index/Math.max(1,nodes.length));
+      return [node.label,{x:240+r*Math.cos(angle),y:155+r*.7*Math.sin(angle)}];
+    }));
+    const points=[...target.values()];
+    for(let i=0;i<64;i++){
+      const movement=new Map(points.map(point=>[point,{x:(240-point.x)*.018,y:(155-point.y)*.018}]));
+      function move(a,b,strength,dist){
+        const dx=(b.x-a.x)/dist*strength,dy=(b.y-a.y)/dist*strength;
+        movement.get(a).x+=dx;movement.get(a).y+=dy;
+        movement.get(b).x-=dx;movement.get(b).y-=dy;
+      }
+      for(let a=0;a<points.length;a++)for(let b=a+1;b<points.length;b++){
+        const dist=Math.max(2,Math.hypot(points[b].x-points[a].x,points[b].y-points[a].y));
+        move(points[a],points[b],-Math.min(12,900/(dist*dist)),dist);
+      }
+      for(const edge of edges){
+        const a=target.get(edge.a),b=target.get(edge.b);
+        const dist=Math.max(2,Math.hypot(b.x-a.x,b.y-a.y));
+        move(a,b,(dist-46)*.018*Math.min(3,Math.log2(1+edge.weight)),dist);
+      }
+      for(const point of points){
+        const change=movement.get(point);
+        point.x=Math.max(30,Math.min(450,point.x+Math.max(-12,Math.min(12,change.x))));
+        point.y=Math.max(28,Math.min(290,point.y+Math.max(-12,Math.min(12,change.y))));
+      }
+    }
+    return target;
+  }
+  function spatialDensity(nodes,points){
+    const grid=[];
+    for(let y=0;y<310;y+=10)for(let x=0;x<480;x+=10){
+      const weight=nodes.reduce((sum,node)=>{
+        const center=points.get(node.label);
+        return sum+node.count*Math.exp(-((center.x-x-5)**2+(center.y-y-5)**2)/1250);
+      },0);
+      grid.push({x,y,weight});
+    }
+    const peak=Math.max(1,...grid.map(cell=>cell.weight));
+    return grid.filter(cell=>cell.weight/peak>.025).map(({x,y,weight})=>{
+      const ratio=Math.sqrt(weight/peak);
+      return '<rect x="'+x+'" y="'+y+'" width="10" height="10" fill="hsl('+Math.round(205-155*ratio)
+        +' 75% '+Math.round(87-22*ratio)+'%)" opacity="'+ratio.toFixed(3)+'"/>';
+    }).join("");
+  }
   function maps(api) {
     const {root,papers,methods,persist}=api;
     const config=methods.mapConfig||{mode:"keywords",minimum:1,aliases:"",terms:{}};
@@ -272,67 +469,137 @@
       field("Jenis hubungan",'<select name="mode">'+Object.entries({keywords:"Kemunculan istilah bersama",authors:"Penulis bersama",citation:"Sitasi langsung",cocitation:"Karya yang dikutip bersama",coupling:"Karya yang berbagi referensi"}).map(([k,l])=>option(k,l,config.mode)).join("")+'</select>')+
       field("Minimum artikel per simpul",'<input type="number" min="1" step="1" name="minimum" required value="'+escape(config.minimum)+'">')
       +field("Pembobotan istilah dan penulis",'<select name="counting">'+option("full","Penuh · 1 per pasangan",config.counting||"full")+option("fractional","Fraksional · 1/(jumlah anggota − 1)",config.counting)+'</select>')+'</div>'+
+      '<div class="lm-grid">'+field("Normalisasi tata letak dan klaster",'<select name="normalization">'
+        +Object.entries({raw:"Bobot asli",association:"Association strength",cosine:"Kosinus"}).map(([key,label])=>option(key,label,config.normalization||"raw")).join("")+'</select>')
+      +field("Resolusi klaster",'<input name="resolution" type="number" min="0.1" max="4" step="0.1" value="'+escape(config.resolution||1)+'" required>')+'</div>'+
       '<details><summary>Bersihkan istilah</summary>'+field("Satu sinonim per baris · istilah lama = istilah baku",'<textarea rows="3" name="aliases">'+escape(config.aliases)+'</textarea>')+
       papers.map((p,i)=>field(p.title,'<input name="terms'+i+'" value="'+escape(config.terms?.[p.id])+'" placeholder="Kata kunci dipisahkan titik koma">')).join("")+
       '</details><details><summary>Daftar DOI yang dikutip per artikel</summary><p class="muted">Data referensi diperlukan untuk peta sitasi. Isi DOI dipisah titik koma untuk melengkapi data dari sumber.</p>'+
       papers.map((p,i)=>field(p.title,'<textarea rows="2" name="refs'+i+'">'+escape(config.refOverrides?.[p.id]||paperRefs(p,{}).join("; "))+'</textarea>')).join("")+
-      '</details><div><button class="btn primary">Hitung jaringan</button></div></form></section><section class="panel" id="lm-graph"></section>';
+      '</details><div class="lm-actions"><button class="btn primary">Hitung jaringan</button><button class="btn" name="vos" value="open">Hitung dan buka VOSviewer Online</button></div></form></section>'
+      +'<section class="panel"><details><summary>Impor map dan network VOSviewer</summary><form id="lm-vos-import" class="lm-form">'
+      +field("Map TSV",'<input type="file" name="map" accept=".txt,.tsv" required>')
+      +field("Network TSV",'<input type="file" name="network" accept=".txt,.tsv" required>')
+      +'<div><button class="btn" type="submit">Impor jaringan</button></div></form></details></section><section class="panel" id="lm-graph"></section>';
     const form=root.querySelector("#lm-map-form");
-    function draw(graph, display="network") {
+    function draw(graph, display="network",focus="") {
       const area=root.querySelector("#lm-graph");
       if(!graph){area.innerHTML=empty("Hitung jaringan dari pustaka proyek untuk melihat hubungan antarartikel.");return;}
-      const shown=graph.nodes.slice(0,14), xy=new Map(shown.map((n,i)=>{
-        const angle=i*2*Math.PI/shown.length-Math.PI/2;
-        return [n.label,{x:240+137*Math.cos(angle),y:155+111*Math.sin(angle)}];
-      }));
+      const savedIds=new Set(graph.corpus.map(record=>record.id));
+      const corpusChanged=graph.source==="Litreva"&&(savedIds.size!==papers.length||papers.some(paper=>!savedIds.has(paper.id)));
+      const neighborhood=new Set([focus]);
+      if(focus)for(const edge of graph.edges){
+        if(edge.a===focus)neighborhood.add(edge.b);
+        if(edge.b===focus)neighborhood.add(edge.a);
+      }
+      const shown=graph.nodes.filter(node=>!focus||neighborhood.has(node.label)).slice(0,60);
+      const focused=focus&&graph.nodes.find(node=>node.label===focus);
+      if(focused&&!shown.includes(focused)){if(shown.length===60)shown.pop();shown.unshift(focused);}
+      const visible=new Set(shown.map(node=>node.label));
+      const normalized=normalizeNetwork(graph,graph.settings.normalization);
+      const shownEdges=normalized.edges.filter(edge=>visible.has(edge.a)&&visible.has(edge.b));
+      const xy=networkPositions(shown,shownEdges);
+      const groups=graph.nodes.every(node=>node.cluster)
+        ?new Map(graph.nodes.map(node=>[node.label,node.cluster])):clusterNetwork(normalized,graph.settings.resolution||1);
       const directed=graph.settings.mode==="citation";
       const years=new Map(graph.corpus.map(record=>[record.id,Number(record.year)||null]));
       const yearValues=[...years.values()].filter(Boolean);
       const earliest=Math.min(...yearValues),latest=Math.max(...yearValues);
       const maxCount=Math.max(1,...shown.map(n=>n.count));
       function appearance(node) {
-        if(display==="density") return {color:"#ca792c",size:7+22*Math.sqrt(node.count/maxCount),opacity:.7};
+        if(display==="density") return {color:"#374151",size:3+4*Math.sqrt(node.count/maxCount),opacity:.9};
         if(display==="year") {
           const known=node.papers.map(id=>years.get(id)).filter(Boolean);
           const avg=known.length?known.reduce((a,b)=>a+b)/known.length:null;
           const fraction=avg===null?0:(avg-earliest)/(latest-earliest||1);
           return {color:avg===null?"#7c8580":"hsl("+Math.round(218-165*fraction)+" 58% 44%)",size:8,opacity:1,avg};
         }
-        return {color:"#155e63",size:Math.min(12,4+Math.sqrt(node.count)*2),opacity:1};
+        return {color:"hsl("+Math.round((groups.get(node.label)*137.5)%360)+" 64% 43%)",size:Math.min(12,4+Math.sqrt(node.count)*2),opacity:1};
       }
-      const groups=new Map(), neighbours=new Map(graph.nodes.map(n=>[n.label,[]]));
-      for(const edge of graph.edges){neighbours.get(edge.a)?.push(edge.b);neighbours.get(edge.b)?.push(edge.a);}
-      let cluster=0;
-      for(const node of graph.nodes){
-        if(groups.has(node.label))continue;
-        const queue=[node.label];groups.set(node.label,++cluster);
-        for(let i=0;i<queue.length;i++)for(const adjacent of neighbours.get(queue[i])||[]) {
-          if(!groups.has(adjacent)){groups.set(adjacent,cluster);queue.push(adjacent);}
-        }
-      }
-      const svg=shown.length?'<svg viewBox="0 0 480 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Jaringan dengan posisi melingkar">'+(directed?'<defs><marker id="lm-arrow" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8" fill="#779b91"/></marker></defs>':'')+
-        graph.edges.filter(e=>xy.has(e.a)&&xy.has(e.b)).map(e=>{const a=xy.get(e.a),b=xy.get(e.b),d=Math.hypot(b.x-a.x,b.y-a.y)||1;const x=directed?b.x-12*(b.x-a.x)/d:b.x,y=directed?b.y-12*(b.y-a.y)/d:b.y;return '<line x1="'+a.x+'" y1="'+a.y+'" x2="'+x+'" y2="'+y+'" stroke="#a4bfb5" '+(directed?'marker-end="url(#lm-arrow)" ':'')+'stroke-width="'+Math.min(5,0.65+Math.log2(1+e.weight))+'"/>';}).join("")+
+      const svg=shown.length?'<svg viewBox="0 0 480 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Peta bibliometrik">'+(directed?'<defs><marker id="lm-arrow" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8" fill="#779b91"/></marker></defs>':'')+
+        (display==="density"?spatialDensity(shown,xy):shownEdges.map(e=>{const a=xy.get(e.a),b=xy.get(e.b),d=Math.hypot(b.x-a.x,b.y-a.y)||1;const x=directed?b.x-12*(b.x-a.x)/d:b.x,y=directed?b.y-12*(b.y-a.y)/d:b.y;return '<line x1="'+a.x+'" y1="'+a.y+'" x2="'+x+'" y2="'+y+'" stroke="#a4bfb5" '+(directed?'marker-end="url(#lm-arrow)" ':'')+'stroke-width="'+Math.min(5,0.65+Math.log2(1+e.weight))+'"/>';}).join(""))+
         shown.map(n=>{const {x,y}=xy.get(n.label),a=appearance(n);return '<g><title>'+escape(n.label+" · "+n.count+" artikel"+(a.avg?" · "+a.avg.toFixed(1):""))+'</title><circle cx="'+x+'" cy="'+y+'" r="'+a.size+'" fill="'+a.color+'" opacity="'+a.opacity+'"/><text x="'+x+'" y="'+(y-a.size-3)+'" fill="currentColor" font-family="sans-serif" font-size="10" text-anchor="middle">'+escape(n.label.slice(0,20))+'</text></g>';}).join("")+'</svg>':"";
       const titles=new Map(graph.corpus.map(p=>[p.id,p.title]));
       const list=ids=>'<details><summary>'+ids.length+' artikel</summary><ul>'+ids.map(id=>'<li>'+escape(titles.get(id))+'</li>').join("")+'</ul></details>';
       area.innerHTML='<h2>Hasil pemetaan</h2><p class="muted">'+graph.nodes.length+' simpul · '+graph.edges.length+' hubungan · '+graph.corpus.length+' artikel · '+escape(dateLabel(graph.created))+'</p>'
-        +field("Tampilan peta",'<select id="lm-map-display">'+Object.entries({network:"Jaringan",year:"Overlay tahun rata-rata",density:"Frekuensi simpul"}).map(([k,v])=>option(k,v,display)).join("")+'</select>')
-        +(display==="year"?'<p class="muted">Biru lebih lama, kuning lebih baru, abu-abu tanpa tahun.</p>':display==="density"?'<p class="muted">Ukuran lingkaran mengikuti frekuensi simpul di koleksi.</p>':"")+svg+
+        +'<p class="muted">Korpus ini terdiri dari '+graph.corpus.length+' rekaman yang digunakan saat peta dihitung. Periksa daftar korpus dan kelengkapan metadata sebelum menafsirkan jaringan.</p>'
+        +(graph.settings.aliases?'<details><summary>Thesaurus yang diterapkan</summary><pre>'+escape(graph.settings.aliases)+'</pre></details>':'')
+        +(corpusChanged?'<p class="notice">Koleksi proyek berubah. Klik Hitung dan buka VOSviewer Online untuk memakai referensi terbaru.</p>':'')
+        +(graph.nodes.length?'<div class="lm-actions"><button class="btn" id="lm-vos-open" aria-controls="lm-vos-view">Buka VOSviewer Online</button><button class="btn" id="lm-vos-json">Ekspor JSON VOSviewer</button></div><div id="lm-vos-view"></div>':'')
+        +'<div class="lm-grid">'+field("Tampilan peta",'<select id="lm-map-display">'+Object.entries({network:"Jaringan dan klaster",year:"Overlay tahun rata-rata",density:"Kepadatan spasial"}).map(([k,v])=>option(k,v,display)).join("")+'</select>')
+        +field("Fokus simpul",'<select id="lm-map-focus"><option value="">Semua simpul</option>'+graph.nodes.map(node=>option(node.label,node.label,focus)).join("")+'</select>')+'</div>'
+        +(display==="year"?'<p class="muted">Biru lebih lama, kuning lebih baru, abu-abu tanpa tahun.</p>':display==="density"?'<p class="muted">Warna menghangat di area yang memiliki lebih banyak simpul atau artikel.</p>':'<p class="muted">Warna menunjukkan kelompok berdasarkan kekuatan hubungan.</p>')+svg+
         (graph.coverage!==undefined?'<p class="muted">'+graph.coverage+' dari '+graph.corpus.length+' artikel memiliki daftar referensi. '+escape({citation:"Pasangan dibaca dari artikel sumber ke karya yang dikutip.",cocitation:"Bobot menghitung jumlah artikel yang mengutip kedua karya.",coupling:"Bobot menghitung jumlah referensi bersama dua artikel."}[graph.settings.mode])+'</p>':'')+
-        (graph.nodes.length?'<h3>Simpul</h3>'+table(["Simpul","Komponen terhubung","Kontribusi"],graph.nodes.map(n=>[escape(n.label),groups.get(n.label),list(n.papers)])):empty("Tidak ada simpul yang memenuhi ambang."))+
+        (graph.nodes.length?'<h3>Simpul</h3>'+table(["Simpul","Klaster","Kontribusi"],graph.nodes.map(n=>[escape(n.label),groups.get(n.label),list(n.papers)])):empty("Tidak ada simpul yang memenuhi ambang."))+
         (graph.edges.length?'<h3>Hubungan</h3>'+table(["Pasangan","Bobot","Sumber"],graph.edges.slice(0,250).map(e=>[escape(e.a+(graph.settings.mode==="citation"?" → ":" / ")+e.b),Number(e.weight.toFixed(5)).toString(),list(e.papers)+(e.details?.length?'<details><summary>Referensi bersama</summary>'+escape(e.details.join(", "))+'</details>':"")])):"")+
-        '<p class="muted">Gambar menampilkan hingga 14 simpul tersering. Tabel memuat hingga 250 hubungan. Ekspor JSON memuat seluruh hasil dan parameter.</p><div class="lm-actions"><button class="btn" id="lm-graph-json">Ekspor jaringan JSON</button>'+(svg?'<button class="btn" id="lm-graph-svg">Unduh gambar SVG</button>':'')+'</div>';
-      area.querySelector("#lm-map-display").onchange=event=>draw(graph,event.target.value);
-      area.querySelector("#lm-graph-json").onclick=()=>download("litreva-jaringan.json",JSON.stringify({...graph,display,components:Object.fromEntries(groups)},null,2));
+        '<p class="muted">Gambar menampilkan hingga 60 simpul dan tabel memuat hingga 250 hubungan. Berkas VOSviewer memuat seluruh jaringan dengan bobot pasangan dua arah.</p><div class="lm-actions"><button class="btn" id="lm-graph-json">Ekspor jaringan JSON</button>'
+        +(svg?'<button class="btn" id="lm-graph-svg">Unduh gambar SVG</button><button class="btn" id="lm-vos-map">Ekspor map VOSviewer</button><button class="btn" id="lm-vos-network">Ekspor network VOSviewer</button>'
+          +'<button class="btn" id="lm-graph-manuscript">Tambahkan peta ke manuskrip</button>':'')+'</div>';
+      area.querySelector("#lm-map-display").onchange=event=>draw(graph,event.target.value,focus);
+      area.querySelector("#lm-map-focus").onchange=event=>draw(graph,display,event.target.value);
+      area.querySelector("#lm-graph-json").onclick=()=>download("litreva-jaringan.json",JSON.stringify({...graph,display,clusters:Object.fromEntries(groups)},null,2));
+      if(graph.nodes.length){
+        area.querySelector("#lm-vos-open").onclick=()=>{
+          const outlet=area.querySelector("#lm-vos-view");
+          const frame=document.createElement("iframe");
+          frame.title="VOSviewer Online";
+          frame.className="lm-vos-frame";
+          frame.allowFullscreen=true;
+          frame.addEventListener("load",()=>frame.contentWindow.postMessage({type:"litreva-vos-network",corpus:vosViewerData(graph)},location.origin),{once:true});
+          frame.src="./vosviewer.html";
+          outlet.replaceChildren(frame);
+          outlet.scrollIntoView({block:"nearest"});
+        };
+        area.querySelector("#lm-vos-json").onclick=()=>download("litreva-vosviewer.json",JSON.stringify(vosViewerData(graph),null,2));
+      }
       if(svg) area.querySelector("#lm-graph-svg").onclick=()=>download("litreva-jaringan.svg",svg,"image/svg+xml");
+      if(svg){
+        area.querySelector("#lm-graph-manuscript").onclick=event=>{
+          if(corpusChanged)return notify("Hitung kembali peta dengan pustaka terbaru.");
+          const caption="Bibliometrik · "+graph.settings.mode+" · "+graph.corpus.length+" publikasi · "+graph.nodes.length+" simpul · "+graph.edges.length+" hubungan";
+          storeManuscriptFigure("bibliometrics",caption,svg,event.currentTarget);
+        };
+        area.querySelector("#lm-vos-map").onclick=()=>download("litreva-vos-map.txt",vosFiles(graph,groups).map,"text/plain");
+        area.querySelector("#lm-vos-network").onclick=()=>download("litreva-vos-network.txt",vosFiles(graph,groups).network,"text/plain");
+      }
     }
+    form.calculateNetwork=async()=>{
+      if(!papers.length)throw Error("Tambahkan publikasi ke Pustaka sebelum menghitung jaringan.");
+      const settings={mode:form.mode.value,counting:citationModes.includes(form.mode.value)?"full":form.counting.value,minimum:Number(form.minimum.value),
+        normalization:form.normalization.value,resolution:Number(form.resolution.value),
+        aliases:form.aliases.value,terms:Object.fromEntries(papers.map((p,i)=>[p.id,form.elements.namedItem("terms"+i).value])),refOverrides:Object.fromEntries(papers.map((p,i)=>[p.id,form.elements.namedItem("refs"+i).value]))};
+      for(const line of settings.aliases.split("\n").filter(x=>x.trim())) if(line.split("=").length!==2 || line.split("=").some(x=>!x.trim())) throw Error("Gunakan format sinonim: istilah lama = istilah baku.");
+      const result=network(papers,settings);
+      const previousGraph=methods.graph, previousConfig=methods.mapConfig;
+      methods.mapConfig=settings; methods.graph=result;
+      if(!await persist()){
+        methods.graph=previousGraph;methods.mapConfig=previousConfig;
+        throw Error("Jaringan bibliometrik belum tersimpan.");
+      }
+      draw(result);
+      return result;
+    };
     form.onsubmit=async event=>{
       event.preventDefault();
-      if(!papers.length)return api.note("Tambahkan artikel sebagai sumber bukti terlebih dahulu.");
-      const settings={mode:form.mode.value,counting:citationModes.includes(form.mode.value)?"full":form.counting.value,minimum:Number(form.minimum.value),aliases:form.aliases.value,terms:Object.fromEntries(papers.map((p,i)=>[p.id,form.elements.namedItem("terms"+i).value])),refOverrides:Object.fromEntries(papers.map((p,i)=>[p.id,form.elements.namedItem("refs"+i).value]))};
-      for(const line of settings.aliases.split("\n").filter(x=>x.trim())) if(line.split("=").length!==2 || line.split("=").some(x=>!x.trim())) return api.note("Gunakan format sinonim: istilah lama = istilah baku.");
-      let result;try{result=network(papers,settings);}catch(error){return api.note(error.message);}
-      methods.mapConfig=settings; methods.graph=result; if(await persist()) draw(result);
+      try{
+        await form.calculateNetwork();
+        if(event.submitter?.name==="vos")root.querySelector("#lm-vos-open")?.click();
+      }catch(error){api.note(error.message);}
+    };
+    root.querySelector("#lm-vos-import").onsubmit=async event=>{
+      event.preventDefault();
+      const data=new FormData(event.currentTarget),map=data.get("map"),links=data.get("network");
+      const button=event.submitter;
+      button.disabled=true;
+      try{
+        if(map.size+links.size>16*1024*1024)throw Error("Kedua berkas TSV bersama-sama dibatasi 16 MB.");
+        const imported=readVosFiles(await map.text(),await links.text());
+        const old=methods.graph;
+        methods.graph=imported;
+        if(await persist())draw(imported);
+        else methods.graph=old;
+      }catch(error){api.note(error.message);}
+      finally{button.disabled=false;}
     };
     const toggleCounting=()=>{form.counting.disabled=citationModes.includes(form.mode.value);};
     form.mode.onchange=toggleCounting;
@@ -391,8 +658,48 @@
       field("Panjang frasa identik minimum (kata)",'<input type="number" min="3" max="30" required name="width" value="8">')+
       '<label class="lm-check"><input type="checkbox" name="quotes">Kecualikan kutipan berpetik ganda atau petik melengkung</label><label class="lm-check"><input type="checkbox" name="refs" checked>Kecualikan bagian daftar pustaka</label>'+
       field("Frasa yang dikecualikan, satu per baris",'<textarea name="phrases" rows="2" placeholder="Misalnya nama institusi"></textarea>')+
-      '<div><button class="btn primary">Periksa kemiripan</button></div></form></section><section class="panel" id="lm-matches"></section>';
+      '<div><button class="btn primary">Periksa kemiripan</button></div></form></section><section class="panel" id="lm-matches"></section>'
+      +'<section class="panel"><h2>PlagCheck</h2><p class="muted">Periksa naskah yang sama terhadap korpus PlagCheck melalui Litreva. Pemuatan pertama dapat memerlukan beberapa menit.</p>'
+      +'<form id="lm-plagcheck" class="lm-form"><label class="lm-check"><input type="checkbox" name="semantic">Aktifkan mode semantik dengan model embedding Litreva</label>'
+      +'<label class="lm-check" id="lm-plag-provider" hidden><input type="checkbox" name="providerConsent">Izinkan pengiriman teks naskah dan cuplikan korpus ke penyedia embedding yang dikonfigurasi di Home. Indeks korpus pertama dapat memerlukan kuota tambahan.</label>'
+      +'<label class="lm-check"><input type="checkbox" name="citations" checked>Keluarkan sitasi dan kutipan dengan filter PlagCheck</label>'
+      +'<label class="lm-check"><input type="checkbox" required>Izinkan pemeriksaan naskah dengan PlagCheck</label>'
+      +'<div><button class="btn primary">Jalankan PlagCheck</button></div></form><div class="lm-form" id="lm-plagcheck-output" aria-live="polite"></div></section>';
     const form=root.querySelector("#lm-sim");
+    const plagForm=root.querySelector("#lm-plagcheck"), plagOutput=root.querySelector("#lm-plagcheck-output");
+    const mode=plagForm.elements.semantic, providerConsent=plagForm.elements.providerConsent;
+    const providerLabel=root.querySelector("#lm-plag-provider");
+    mode.onchange=()=>{
+      providerLabel.hidden=!mode.checked;
+      providerLabel.style.display=mode.checked?"":"none";
+      providerConsent.required=mode.checked;
+      providerConsent.checked=false;
+    };
+    mode.onchange();
+    plagForm.onsubmit=event=>{
+      event.preventDefault();
+      run(async()=>{
+        plagOutput.textContent="PlagCheck sedang memeriksa naskah…";
+        try {
+          const result=await json("/api/plagcheck",{id:p.id,rev:p.rev,text:form.draft.value,consent:true,
+            semantic:mode.checked,provider_consent:providerConsent.checked,strip_citations:plagForm.elements.citations.checked});
+          const rows=result.matches.map(match=>{
+            const url=safeURL(match.source_url);
+            const source=escape(match.source_title||"Sumber tanpa judul");
+            return ["<mark>"+escape(match.query_text)+"</mark>",escape(match.matched_text),
+              (url?'<a href="'+escape(url)+'" target="_blank" rel="noreferrer">'+source+'</a>':source)+" · "+escape(match.source_type)];
+          });
+          const report='<h3>Hasil PlagCheck</h3><p>Skor mesin '+escape((result.score*100).toLocaleString("id-ID",{maximumFractionDigits:1}))+'%</p>'
+            +'<p>'+result.flagged_paragraphs+' / '+result.total_paragraphs+' paragraf ditandai · '+result.corpus_size+' dokumen pembanding · '
+            +(result.semantic?"Mode semantik":"Mode cepat")+'</p><p>'+rows.length+' / '+result.match_count+' kecocokan ditampilkan. Periksa sumber dan atribusi untuk setiap temuan.</p>'
+            +'<p class="muted">Diperiksa '+escape(dateLabel(result.checked_at))+' · cakupan korpus lokal PlagCheck.</p>'
+            +(rows.length?table(["Bagian naskah","Teks pembanding","Sumber"],rows):empty("PlagCheck tidak mengembalikan kecocokan."));
+          plagOutput.innerHTML=report+'<div class="actions"><button id="plag-json" class="btn">Ekspor hasil JSON</button><button id="plag-pdf" class="btn">Ekspor hasil PDF</button></div>';
+          plagOutput.querySelector("#plag-json").onclick=()=>download("litreva-plagcheck.json",JSON.stringify(result,null,2));
+          plagOutput.querySelector("#plag-pdf").onclick=()=>printReport("Laporan PlagCheck",p.name,report);
+        }catch(error){plagOutput.textContent=error.message;}
+      },event.submitter);
+    };
     function draw(r){
       const area=root.querySelector("#lm-matches");
       if(!r){area.innerHTML=empty("Hasil kecocokan akan menampilkan kutipan dan lokasi sumber.");return;}
@@ -415,6 +722,9 @@
   function journal(api) {
     const {root,p,methods,persist}=api;
     const rule=methods.journal?.rule||{};
+    const checks={citations:"Sitasi dan daftar pustaka sudah diperiksa",figures:"Tabel, gambar, dan lampiran sudah diperiksa",
+      declarations:"Deklarasi etika, pendanaan, dan konflik kepentingan sudah diperiksa",
+      reporting:"Pedoman pelaporan yang diminta jurnal sudah diperiksa",authors:"Identitas, afiliasi, dan kontribusi penulis sudah diperiksa"};
     root.innerHTML='<section class="panel"><h2>Aturan jurnal tujuan</h2><p class="muted">Masukkan aturan dari panduan penulis jurnal yang dituju. Hasil membandingkan naskah dengan aturan yang Anda catat.</p><form class="lm-form" id="lm-journal">'+
       '<div class="lm-grid">'+field("Nama jurnal",'<input required name="journal" value="'+escape(rule.name||methods.generation?.journal)+'">')+
       field("Jenis artikel",'<input required name="article" value="'+escape(rule.article||generationTypes[methods.generation?.kind]||"Review")+'">')+'</div>'+
@@ -424,6 +734,8 @@
       field("Judul bagian wajib (pisahkan dengan titik koma)",'<input name="sections" value="'+escape(rule.sections)+'" placeholder="Pendahuluan; Metode; Hasil">')+
       field("Abstrak untuk dihitung",'<textarea name="abstract" rows="4" required>'+escape(rule.abstract)+'</textarea>')+
       field("Naskah untuk pemeriksaan judul bagian",'<textarea name="draft" rows="5">'+escape(p.draft||"")+'</textarea>')+
+      '<fieldset class="lm-form"><legend>Checklist penulis</legend>'+Object.entries(checks).map(([key,label])=>
+        '<label class="lm-check"><input type="checkbox" name="check-'+key+'" '+(methods.journal?.checklist?.[key]?"checked":"")+'>'+escape(label)+'</label>').join("")+'</fieldset>'+
       '<div><button class="btn primary">Periksa persyaratan</button></div></form></section><section class="panel" id="lm-jresult"></section>';
     const form=root.querySelector("#lm-journal");
     function draw(result) {
@@ -438,7 +750,9 @@
       event.preventDefault(); if(form.url.value&&!safeURL(form.url.value))return api.note("Gunakan URL panduan HTTP atau HTTPS.");
       const r={name:form.journal.value.trim(),article:form.article.value.trim(),url:form.url.value.trim(),date:form.date.value,limit:Number(form.limit.value),sections:form.sections.value,abstract:form.abstract.value};
       const headings=new Set(form.draft.value.split("\n").map(s=>normal(s.replace(/^\s*#{1,6}\s*/u,"").replace(/^\s*\d+[.)]\s*/u,"").replace(/:\s*$/u,""))));
-      const result={rule:r,count:words(r.abstract).length,missing:r.sections.split(";").map(x=>x.trim()).filter(x=>x&&!headings.has(normal(x))),at:stamp()};
+      const checklist=Object.fromEntries(Object.keys(checks).map(key=>[key,form.elements.namedItem("check-"+key).checked]));
+      const result={rule:r,count:words(r.abstract).length,missing:r.sections.split(";").map(x=>x.trim()).filter(x=>x&&!headings.has(normal(x))),
+        at:stamp(),checklist,checkedDraft:form.draft.value};
       methods.journal=result;if(await persist()) draw(result);
     };
     draw(methods.journal);
@@ -555,5 +869,6 @@
     open(initial==="checks"||initial==="integrity"?"similarity":initial);
   }
   if(typeof window!=="undefined") window.renderMethods=renderMethods;
-  if(typeof module!=="undefined" && module.exports) module.exports={network,inspectSimilarity,words,due,renderMethods};
+  if(typeof window!=="undefined") window.screeningPriority=screeningPriority;
+  if(typeof module!=="undefined" && module.exports) module.exports={network,normalizeNetwork,clusterNetwork,vosFiles,readVosFiles,inspectSimilarity,words,due,screeningPriority,renderMethods};
 })();

@@ -6,6 +6,25 @@
 
 ## Menjalankan Litreva lengkap
 
+### Aplikasi Windows
+
+Ekstrak paket **Litreva Desktop Windows x64**, lalu buka `Litreva.exe`. Paket menyertakan Python, antarmuka, dan pustaka pengolah dokumen. Litreva membuka jendela aplikasi dengan Microsoft Edge atau Google Chrome dan menjalankan layanan lokal secara otomatis. Menutup jendela aplikasi menghentikan layanan. Jika Edge atau Chrome tidak ditemukan, Litreva membuka browser bawaan dan menyediakan tombol untuk menghentikan layanan.
+
+Aplikasi baru menyimpan proyek di `%LOCALAPPDATA%\Litreva\data`. Untuk memakai ruang kerja lama pada komputer yang sama, jalankan `Litreva.exe --data-dir "C:\path\ke\data"` dengan folder yang berisi `workspace.sqlite`, atau tempatkan `Litreva.ini` di samping executable dengan isi berikut.
+
+```ini
+[workspace]
+data_directory=C:\path\ke\data
+```
+
+Untuk memakai browser pada alamat tetap, gunakan pintasan manual **Litreva di Browser**. Skrip `start-browser.ps1` membuka `http://127.0.0.1:8765` setelah menjalankan executable bernama `LitrevaBrowser.exe` yang ditempatkan di folder yang sama.
+
+Penyedia AI, Scopus, dan login ORCID memerlukan kredensial layanan masing-masing. Login ORCID di aplikasi Windows dapat menggunakan callback HTTPS `127.0.0.1` yang terdaftar dan sertifikat yang dibuat oleh `start-orcid.ps1`.
+
+Untuk membangun ulang di Windows, instal dependensi `python -m pip install -r requirements.txt pyinstaller` pada lingkungan build, lalu jalankan `pwsh -File build-windows.ps1`. Python diperlukan saat membangun paket.
+
+### Menjalankan dari source
+
 Unduh source melalui **Code → Download ZIP** di GitHub dan ekstrak, atau jalankan `git clone https://github.com/kazadarojat/litreva.git`. GitHub Pages menyediakan alat menulis lokal di browser. Jalankan server Python untuk pencarian ilmiah, pengelolaan PDF, integrasi AI, dan login ORCID.
 
 Jalankan `python build-pages.py` setelah mengubah frontend di `static/` atau penyimpanan browser di `pages/browser-api.js`, lalu commit hasilnya di `docs/`.
@@ -45,12 +64,16 @@ Untuk konfigurasi tetap, tetapkan variabel lingkungan LITREVA_AI_URL, LITREVA_AI
 
 ## Pemeriksaan dan analisis
 
+- **Pencarian ilmiah** menyimpan kueri khusus, halaman berikutnya, serta log sukses dan galat per basis data. Muat ulang proyek untuk melanjutkan, atau ulangi hanya sumber yang gagal. Saat penyedia membatasi kuota, Litreva menunggu sesuai tanda waktu yang diterima. **Periksa duplikat** memberi kandidat berdasarkan judul persis atau mirip. Keputusan akhir tetap diperiksa pengguna.
+- **Matriks bukti** menyimpan status ekstraksi per sel. Pilih **Lanjutkan atau ulangi sel yang gagal** untuk membuka antrean yang tersisa. PDF dengan tabel teks berlabel dapat menghasilkan cuplikan tata letak untuk kutipan. Impor ulang PDF lama untuk mendapatkan cuplikan. Dalam mode tim, buka sel dan pilih **Rekonsiliasi reviewer** untuk mencatat dua penilaian dan mengesahkan nilai akhir.
+- **Manuskrip** menampilkan status peninjauan per bagian. Gunakan **Sisipkan sitasi dari pustaka** untuk menautkan rujukan, atau **Ekspor Word dengan gaya sitasi** untuk menerapkan format APA atau Vancouver pada artikel jurnal. Periksa kelengkapan metadata dan persyaratan jurnal. **Jurnal tujuan** menyimpan checklist penulis serta versi teks yang diperiksa.
+
 - **Overview** menampilkan grafik cakupan tiap tahap, milestone proyek, dan status per artikel. Contoh penulisan tidak masuk penghitungan.
 - **Seleksi studi** menyimpan protokol dan keputusan. Untuk dua reviewer dengan identitas akun terpisah, aktifkan mode tim pada perangkat lokal. Pemilik awal memperoleh akses ke proyek yang ada. Reviewer kedua membuat akun lalu ditambahkan melalui **Anggota proyek**. Lembar seleksi tim menyembunyikan suara pertama sampai keduanya memilih. Pemilik menyelesaikan konflik dengan alasan.
 - **Diagram PRISMA** menyajikan jumlah dari keputusan seleksi, termasuk keputusan tertunda, laporan tidak ditemukan, dan alasan eksklusi. Isi sendiri jumlah rekaman yang dihapus sebelum seleksi berdasarkan catatan yang telah diperiksa. Tambahkan ID studi yang sama pada beberapa laporan satu studi. Ekspor diagram SVG serta data JSON, dan ekspor log strategi dari **Pencarian ilmiah → Riwayat pencarian** untuk membantu pelaporan PRISMA-S.
 - **Critical appraisal** menyimpan versi instrumen, hasil yang dinilai, domain, keputusan, alasan, dan kutipan. Formulir merujuk pedoman resmi RoB 2, ROBINS-I, CASP, dan JBI.
 - **AI Critical Appraisal** mengusulkan penilaian per domain untuk ROBINS-I, RoB 2, JBI potong lintang analitik, CASP kualitatif, dan CASP kohort. Hubungkan model, unggah artikel berteks lengkap, beri nama luaran, lalu periksa kutipan dan sahkan sendiri. Usulan merujuk domain pilihan dan menyertakan panduan resmi untuk keputusan reviewer.
-- **Meta-analisis** menghitung efek gabungan dan heterogenitas dari satu ukuran efek serta SE per studi. Pilih efek tetap atau efek acak DerSimonian–Laird. Hasil mencakup forest plot, funnel plot, sensitivitas leave-one-out, grafik pengaruh dan heterogenitas, forest plot kumulatif sesuai urutan masukan, serta forest plot subkelompok bila tersedia. Gunakan skala log untuk OR, RR, dan HR. Diagram dapat diunduh sebagai SVG dan hasil numerik sebagai JSON.
+- **Meta-analisis** menghitung efek gabungan dan heterogenitas dari satu ukuran efek serta SE per studi. Pilih efek tetap atau efek acak DerSimonian–Laird. Gunakan **Isi dari Matriks Bukti** untuk mengambil kolom efek dan SE dengan kutipan. Hasil mencakup forest plot, funnel plot, sensitivitas leave-one-out, grafik pengaruh dan heterogenitas, forest plot kumulatif sesuai urutan masukan, serta forest plot subkelompok bila tersedia. Gunakan skala log untuk OR, RR, dan HR. Diagram dapat diunduh sebagai SVG dan hasil numerik serta jejak sel sebagai JSON.
 - **Bibliometrik** menghitung jaringan dari data pustaka. Peta sitasi, co-citation dan bibliographic coupling memerlukan data daftar referensi. Impor DOI rujukan yang belum tersedia sebelum menafsirkan hasilnya.
 - **Kemiripan teks** membandingkan naskah dengan korpus proyek dan memberi rincian kecocokan. Hasil bergantung pada korpus dan filter. Repositori komersial Turnitin memerlukan kerja sama tersendiri.
 - **Indikasi AI** memakai layanan dan profil validasi bahasa milik institusi bila dikonfigurasi. Kontrak endpoint dan konfigurasi LITREVA_DETECTOR_URL, LITREVA_DETECTOR_PROFILE serta token opsional tercantum di awal detector.py. Bila belum ada penyedia, aplikasi tetap menyediakan riwayat kontribusi AI aktual tanpa mengeluarkan skor detektor.
@@ -75,12 +98,29 @@ Profil menampilkan nama, email publik yang tersedia, Scopus ID yang tercantum, k
 
 ## Cakupan alat riset di localhost
 
+### Pengembangan alur SciSpace, Elicit, dan VOSviewer
+
+- **Tanya artikel** menyimpan hingga 20 giliran per proyek. Pertanyaan untuk kumpulan artikel yang sama dapat membawa empat pertanyaan terakhir sebagai konteks. Jawaban lintas artikel dari AI menyertakan nomor kutipan yang membuka cuplikan sumber. **Ekspor riwayat tanya artikel** mengunduh sesi sebagai JSON.
+- **Asisten screening AI** menilai hingga 12 artikel terhadap hingga 12 syarat inklusi, pada judul dan abstrak atau teks lengkap. Usulan mencatat alasan, kutipan, dan halaman jika tersedia. Reviewer menyimpan keputusan resmi melalui Seleksi Studi.
+- **Ekspor laporan bukti** di Sintesis & klaim menyertakan riwayat pencarian dan nilai matriks yang mempunyai kutipan sumber. Proyek systematic review, scoping review, dan meta-analisis menggunakan studi dengan keputusan inklusi teks lengkap.
+- **Bibliometrik** menyediakan klaster berbobot, overlay tahun, kepadatan spasial, dan fokus lingkungan satu simpul. Impor dan ekspor `map`/`network` mengikuti struktur TSV VOSviewer. Ekspor jaringan menggabungkan bobot dua arah, sedangkan tampilan sitasi langsung Litreva tetap mempertahankan arah. Posisi dan kelompok yang dihitung Litreva dapat berbeda dari hasil algoritme VOSviewer.
+
+Alur yang masih memerlukan pengembangan mencakup pencarian semantik skala besar, ekstraksi langsung dari gambar atau formula PDF, ekstensi browser dan aplikasi seluler, katalog agen dan templat, serta backend kolaborasi cloud. Layanan korpus ilmiah dan pemeriksaan yang berlisensi memerlukan akses masing-masing.
+
 ### Alur yang diminta dari SciSpace
+
+**Pencarian semantik pustaka.** Buka **Pencarian ilmiah → Cari semantik di pustaka**. Model embedding membuat indeks dari judul dan abstrak proyek dalam kelompok 32 artikel. Litreva menyimpan indeks di SQLite lokal dan hanya memproses ulang metadata yang berubah. Hasil diurutkan menurut kemiripan kosinus. Atur model embedding dan endpoint kompatibel di **Home → Penyedia AI**. Dalam mode tim, administrator mengatur `LITREVA_AI_URL`, `LITREVA_EMBED_MODEL` dan kredensial penyedia melalui lingkungan server. Persetujuan pengiriman tetap diminta.
+
+**Bukti gambar dan formula.** Buka sel di **Matriks bukti → Ekstraksi gambar atau formula**. Unggah PNG/JPEG dari halaman PDF yang dirujuk, lalu periksa dan sahkan transkripsi. Model vision opsional melalui **Penyedia AI** atau `LITREVA_VISION_MODEL` pada server tim. Bukti menyimpan cuplikan dan nomor halaman. Ekstraksi otomatis seluruh PDF masih belum tersedia.
+
+**Klip artikel.** Ekstrak paket ekstensi, buka `chrome://extensions` atau `edge://extensions`, aktifkan **Developer mode**, lalu pilih **Load unpacked** dan arahkan ke folder yang berisi `manifest.json`. Jalankan **Litreva di Browser**, buka laman artikel, lalu klik ikon ekstensi untuk meninjau dan mengimpor metadata ke proyek.
+
+**Normalisasi bibliometrik.** Peta jaringan menyediakan bobot asli, association strength, cosine, dan resolusi klaster per proyek. Pengaturan peta berlaku pada visualisasi, sedangkan ekspor bobot mentah tetap tersedia.
 
 | Alur | Litreva saat ini | Celah |
 |---|---|---|
 | Home dan templat riset | Composer chat, lampiran, preferensi, pintasan jenis proyek, dan balasan rancangan yang bisa diedit. | Riwayat percakapan riset terpisah, asisten suara, serta katalog agen umum. |
-| Chat PDF dan literature review | Tanya Artikel dengan kutipan, pencarian lintas indeks, matriks bukti, screening, PRISMA, dan meta-analisis. | Percakapan lanjutan yang menyimpan konteks, pencarian semantik menyeluruh, dan ekstraksi tabel/gambar dengan tata letak asli. |
+| Chat PDF dan literature review | Tanya Artikel dengan kutipan, pencarian lintas indeks, pencarian semantik pustaka, matriks bukti dengan transkripsi cuplikan visual, screening, PRISMA, dan meta-analisis. | Indeks semantik global serta deteksi figur dan formula dari seluruh PDF. |
 | AI Writer | Draf dari bukti, revisi per bagian, serta asisten untuk merapikan bahasa, parafrase, meringkas, dan menerjemahkan potongan. Aksi AI membutuhkan model yang dikonfigurasi. | Autocomplete, generator sitasi multigaya, dan pemeriksaan naskah otomatis dengan paket jurnal. |
 | Keluaran riset | **Manuskrip → Ekspor lain** mendukung PPTX dan berkas sumber LaTeX untuk manuskrip serta poster. **Visualisasi data** membuat diagram batang dari dua kolom CSV/TSV. | Kompilasi LaTeX ke PDF di dalam aplikasi, tata letak poster lanjutan, pengubahan paper menjadi podcast, dan galeri diagram umum. |
 | Konektor | Pencarian dari penyedia ilmiah yang tersedia. Pustaka Zotero dan Mendeley dapat diimpor lewat RIS/BibTeX. | Sinkronisasi akun Zotero/Mendeley dan akses langsung Google Scholar. |
@@ -89,13 +129,26 @@ Tema bawaan memakai Manrope, logo buku Litreva, dan skala jarak berbasis 8 px. W
 
 ### Perbandingan aplikasi riset lain
 
+**PlagCheck.** Buka **Litreva di Browser**, lalu **Tes Plagiasi → Jalankan PlagCheck**. Pemeriksaan berjalan melalui API Litreva dan memakai mesin PlagCheck di proses internal tanpa port tambahan. Mode cepat memakai korpus lokal. Mode semantik memakai endpoint, kredensial, dan model embedding yang sama dengan pencarian semantik Litreva. Mode ini meminta persetujuan pengiriman teks naskah dan cuplikan korpus ke penyedia yang dikonfigurasi. Pemuatan korpus dan pembuatan indeks pertama membutuhkan waktu. Ekspor hasil tersedia dalam JSON dan PDF melalui dialog cetak. Instalasi pengembangan dapat menentukan `LITREVA_PLAGCHECK_ROOT` ke folder upstream berisi `core`, `corpus`, dan dependensi Python di `.windows-deps`. Instalasi Windows dapat menetapkan runtime melalui `python-runtime.txt` pada folder tersebut atau `LITREVA_PLAGCHECK_PYTHON`. [Repositori PlagCheck](https://github.com/Poeroro/plagcheck)
+
+- **Web of Science** memakai Clarivate Starter API. Masukkan kunci di **Home → API Web of Science**, lalu pilih sumber di **Pencarian ilmiah**. Kata kunci standar mencari judul. Kueri khusus seperti `AU=(Smith J)` atau `DO=(10.1234/example)` dapat dimasukkan pada bagian strategi basis data. Hitungan sitasi memakai Web of Science Core Collection. Starter API menyediakan metadata, sehingga filter *Hanya dengan abstrak* dapat menyembunyikan hasilnya. [Clarivate Starter API](https://developer.clarivate.com/apis/wos-starter)
+- **Google Scholar** dibuka dalam tab baru menggunakan kueri dan rentang tahun yang diisi di Litreva. Simpan hasil pilihan dengan ekstensi klip atau ekspor BibTeX dari Scholar lalu impor ke Pustaka. [Google Scholar Search Help](https://scholar.google.com/intl/en-US/scholar/help.html)
+- **Zotero / Mendeley** tersedia di **Pustaka → Impor Zotero atau Mendeley**. Gunakan ID pengguna numerik dan API key baca untuk Zotero, atau access token OAuth pengguna yang masih berlaku untuk Mendeley. Tinjau dan pilih metadata per halaman. Kredensial dipakai untuk permintaan API dan dikosongkan ketika dialog ditutup. Integrasi ini mengimpor metadata secara manual dan satu arah. Lampiran, perubahan, dan penghapusan di penyedia tidak disinkronkan. [Zotero Web API](https://www.zotero.org/support/dev/web_api/v3/basics) · [Mendeley OAuth](https://dev.mendeley.com/reference/topics/authorization_overview.html)
+- **Prioritas seleksi tim** memakai pasangan dokumen yang sudah memiliki keputusan tim final. Dibutuhkan minimal satu keputusan final sertakan dan satu keluarkan pada tahap yang dipilih. Ballot tunggal dan konflik tidak dipakai untuk pelatihan urutan.
+
+Di **Metrik sitasi**, pilih satu indeks, lalu saring judul, penulis, jurnal, DOI, atau tahun. Metrik AWCR dan AW-index memakai artikel dengan tahun valid dan menghitung usia sebagai selisih tahun ditambah satu. Ekspor CSV menyertakan ambang rata-rata sitasi tahunan. [Definisi metrik Publish or Perish](https://harzing.com/resources/publish-or-perish/manual/using/query-results/metrics?source=pop_8.9.4538.8589)
+
+Di **Pustaka**, impor seluruh folder PDF yang dipilih atau saring isi PDF yang sudah diekstrak. Simpan kriteria filter dan pilih kembali dari daftar. Kandidat duplikat mencakup DOI identik dan kemiripan judul, dengan konfirmasi reviewer. [Pencarian tersimpan Zotero](https://www.zotero.org/support/searching#saved_searches) · [Panduan Mendeley](https://desktop-download.mendeley.com/download/Getting_Started_Guide.pdf)
+
+Di **Seleksi studi** mode lokal, urutkan antrean berdasarkan istilah dari keputusan Reviewer A atau B pada tahap yang sama. Skor memakai keputusan reviewer yang sedang dipilih. Keputusan publikasi tetap manual. Tombol **Cetak laporan seleksi** membuka dialog cetak browser dengan opsi PDF. [Panduan prioritas Rayyan](https://help.rayyan.ai/hc/en-us/articles/45819983751569-How-to-Use-Ratings-and-Relevance-Ranking-in-Rayyan)
+
 | Acuan alur kerja | Cakupan Litreva saat ini | Celah |
 |---|---|---|
-| Publish or Perish | Total sitasi, rata-rata, h-index, g-index, cakupan sumber, tren jumlah publikasi, dan ekspor CSV. Scopus tersedia dengan kredensial Elsevier. | Profil penulis lintas indeks, indikator khusus tambahan, dan konektor Google Scholar serta Web of Science. |
-| Mendeley dan Zotero | Koleksi, tag, catatan, anotasi PDF per halaman, impor RIS/BibTeX, dan ekspor RIS/BibTeX/CSL-JSON. | Sinkronisasi akun, pengaya Word untuk sitasi langsung, serta pemformatan APA 7 penuh di editor. |
-| Rayyan | Screening dua tahap, penilai independen dalam mode akun, konflik, alasan, dan peninjauan duplikat dengan judul yang sama. | Prioritas otomatis screening, pencocokan judul mendekati, dan pemberian tugas kepada tim lintas perangkat. |
-| Elicit dan AnswerThis | Tanya Artikel, kutipan terverifikasi untuk AI, matriks pertanyaan bebas, ekstraksi, sintesis, dan audit klaim. Mode lokal mengambil kutipan relevan. | Penilaian otomatis relevansi untuk pencarian besar dan penyusunan jawaban lintas studi dalam satu sesi percakapan. |
+| Publish or Perish | Metrik sitasi per indeks, AWCR, AW-index, ambang tahunan, filter dan ekspor CSV. Pencarian Web of Science Starter dan pembukaan Google Scholar dari kueri aktif. | Profil penulis lintas indeks, metrik individual lanjutan, dan agregasi hasil Google Scholar otomatis. |
+| Mendeley dan Zotero | Koleksi, tag, catatan, anotasi PDF, impor folder PDF, pencarian isi PDF, filter tersimpan, pertukaran data bibliografi dan impor metadata satu arah melalui API. | Sinkronisasi dua arah, pemantauan folder otomatis, pengaya Word, dan pemformat sitasi CSL. |
+| Rayyan | Seleksi dua tahap, penilai independen, konflik, alasan, kandidat duplikat, prioritas berbasis reviewer lokal atau konsensus tim, dan cetak laporan lokal. | Penugasan lintas perangkat, penyorotan PICO otomatis, dan aplikasi seluler luring. |
+| Elicit dan AnswerThis | Tanya Artikel dan sintesis lintas studi, usulan screening per kriteria, matriks bukti, pencarian semantik per proyek, pemeriksaan transkripsi figur oleh reviewer, dan laporan Markdown. | Indeks semantik global dan deteksi figur dari seluruh PDF. |
 | Semantic Scholar | Penyedia pencarian, metadata, serta asal hitungan sitasi jika diberikan penyedia. | Kendali kuota, akses data lanjutan, dan sinkronisasi akun penyedia. |
 | ResearchRabbit dan Connected Papers | Artikel awal berdasarkan DOI/ID OpenAlex, referensi ke belakang, pengutip ke depan, karya serupa, dan penyimpanan hasil. | Graf interaktif yang berekspansi dari setiap simpul, notifikasi karya baru, dan mode prior/derivative dihitung dari seluruh jaringan. |
 | Covidence | Protokol, screening, konflik, appraisal, ekstraksi, dan diagram PRISMA. | Ekstraksi ganda dengan rekonsiliasi per sel, prakiraan beban penilai, dan integrasi tim lintas perangkat. |
-| VOSviewer | Lima jenis jaringan, bobot fraksional untuk istilah dan penulis, overlay tahun, frekuensi simpul, komponen terhubung, serta ekspor SVG/JSON. | Algoritme analisis komunitas VOS, peta kepadatan spasial, dan ekspor berkas VOSviewer. |
+| VOSviewer | Lima jenis jaringan, bobot fraksional, overlay tahun, kepadatan spasial, normalisasi association strength atau cosine, resolusi klaster per proyek, ekspor SVG/JSON, dan impor-ekspor map/network TSV. | Implementasi metode layout VOS dan impor langsung format bibliografi khusus VOSviewer. |

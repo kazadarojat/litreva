@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import hashlib
+from datetime import datetime, timezone
 import hmac
 from http.cookies import CookieError, SimpleCookie
 import json
@@ -35,6 +36,8 @@ class Team:
                 CREATE TABLE IF NOT EXISTS team_orcid (
                     issuer TEXT NOT NULL, orcid TEXT NOT NULL, uid TEXT NOT NULL REFERENCES team_users,
                     profile TEXT NOT NULL, PRIMARY KEY(issuer,orcid), UNIQUE(issuer,uid));
+                CREATE TABLE IF NOT EXISTS team_profiles (
+                    uid TEXT PRIMARY KEY REFERENCES team_users, profile TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS orcid_pending (
                     state TEXT PRIMARY KEY, uid TEXT, session TEXT, expected TEXT, expires INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS trashed_projects (project TEXT PRIMARY KEY, deleted_at TEXT NOT NULL);
@@ -52,6 +55,10 @@ class Team:
                     pid TEXT NOT NULL,paper TEXT NOT NULL,stage TEXT NOT NULL,
                     uid TEXT NOT NULL REFERENCES team_users, vote TEXT NOT NULL,
                     reason TEXT NOT NULL, decided INTEGER NOT NULL, PRIMARY KEY(pid,paper,stage));
+                CREATE TABLE IF NOT EXISTS team_matrix_votes (
+                    pid TEXT NOT NULL,paper TEXT NOT NULL,column_name TEXT NOT NULL,
+                    uid TEXT NOT NULL REFERENCES team_users, content TEXT NOT NULL, submitted INTEGER NOT NULL,
+                    PRIMARY KEY(pid,paper,column_name,uid));
             """)
 
     @contextmanager
@@ -91,6 +98,16 @@ class Team:
     def status(self, user):
         with self._db() as c:
             return {"enabled": self._enabled(c), "user": user}
+
+    def local_profile(self, uid, update=None):
+        with self._db(update is not None) as c:
+            row = c.execute("SELECT profile FROM team_profiles WHERE uid=?", (uid,)).fetchone()
+            current = json.loads(row[0]) if row else {}
+            if update is not None:
+                current.update(update)
+                c.execute("INSERT INTO team_profiles VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET profile=excluded.profile",
+                          (uid, json.dumps(current, ensure_ascii=False)))
+            return current
 
     def orcid_start(self, state, user, session, expected):
         with self._db(True) as c:
@@ -211,8 +228,8 @@ class Team:
             if action != "enable" and not enabled:
                 raise TeamError(409, "Aktifkan mode akun terlebih dahulu.")
             if action in ("enable","register"):
-                if len(password)<10:
-                    raise TeamError(422, "Gunakan kata sandi setidaknya 10 karakter.")
+                if not password:
+                    raise TeamError(422, "Isi kata sandi.")
                 name = str(a.get("name","")).strip()
                 if not 1 <= len(name) <= 100:
                     raise TeamError(422, "Nama diperlukan, maksimal 100 karakter.")
@@ -312,6 +329,59 @@ class Team:
                         }
             return result
 
+    def _matrix(self,c,action,pid,project,a,user,role):
+        import intelligence
+        paper_id,column=a.get("paper"),a.get("column")
+        paper=next((item for item in project["papers"] if item["id"]==paper_id),None)
+        if not paper or column not in project["columns"]:
+            raise TeamError(404,"Sel ekstraksi tidak ditemukan.")
+        if paper_id in intelligence.excluded_ids(project)|self.excluded(pid):
+            raise TeamError(422,"Pilih artikel yang masih termasuk sumber bukti.")
+        key=(pid,paper_id,column)
+        def entries():
+            return [{**json.loads(row["content"]),"reviewer":row["uid"],"reviewer_name":row["name"]}
+                    for row in c.execute("""SELECT v.uid,v.content,u.name FROM team_matrix_votes v
+                        JOIN team_users u ON u.id=v.uid JOIN team_roles r ON r.uid=v.uid AND r.pid=v.pid
+                        WHERE v.pid=? AND v.paper=? AND v.column_name=? AND r.role IN ('owner','reviewer')
+                        ORDER BY v.submitted,v.uid""",key)]
+        def matches(page,quote):
+            return any(page==source_page and quote in text
+                       for source_page,text in intelligence._pages(paper,include_tables=True))
+        votes=entries()
+        if action=="matrix-vote":
+            if any(vote["reviewer"]==user["id"] for vote in votes) or len(votes)>=2:
+                raise TeamError(409,"Sel ini sudah memiliki dua penilaian atau keputusanmu sudah terkirim.")
+            value, quote=(str(a.get(field) or "").strip() for field in ("value","quote"))
+            page=a.get("page")
+            if page is not None and (type(page) is not int or page<1):
+                raise TeamError(422,"Nomor halaman tidak valid.")
+            if not value or len(value)>1200 or not quote or len(quote)>2600 or not matches(page,quote):
+                raise TeamError(422,"Masukkan nilai dan kutipan persis dari sumber pada halaman yang dipilih.")
+            c.execute("INSERT INTO team_matrix_votes VALUES(?,?,?,?,?,?)",
+                      (*key,user["id"],json.dumps({"value":value,"quote":quote,"page":page},ensure_ascii=False),time.time_ns()))
+            votes=entries()
+        if action=="matrix-resolve":
+            winner=next((vote for vote in votes if vote["reviewer"]==a.get("reviewer")),None)
+            reason=str(a.get("reason") or "").strip()
+            if len(votes)!=2 or not winner or not 1<=len(reason)<=1200:
+                raise TeamError(422,"Perlu dua penilaian dan alasan untuk menyimpan hasil rekonsiliasi.")
+            if project["rev"]!=a.get("rev"):
+                raise TeamError(409,"Revisi proyek berubah. Muat ulang proyek.")
+            if not matches(winner["page"],winner["quote"]):
+                raise TeamError(422,"Kutipan tidak lagi ditemukan pada versi sumber saat ini.")
+            project["cells"]=[item for item in project["cells"] if (item["paper_id"],item["column"])!=(paper_id,column)]
+            project["cells"].append({"paper_id":paper_id,"column":column,"value":winner["value"],"quote":winner["quote"],
+                "page":winner["page"],"manual":True,"status":"found","review":{"reason":reason,"votes":votes,"chosen":winner["reviewer"]}})
+            for claim in project["claims"]:
+                if claim.get("paper_id")==paper_id:
+                    claim["stale"]=True
+            project.update(rev=project["rev"]+1,updated=datetime.now(timezone.utc).isoformat())
+            c.execute("UPDATE projects SET rev=?,content=? WHERE id=?",
+                      (project["rev"],json.dumps(project,ensure_ascii=False),pid))
+        mine=any(vote["reviewer"]==user["id"] for vote in votes)
+        return {"role":role,"count":len(votes),"mine":mine,
+                "votes":votes if len(votes)==2 else [vote for vote in votes if vote["reviewer"]==user["id"]]}
+
     def dispatch(self,action,payload,cookie_header,secure=False):
         action=action.rsplit("/",1)[-1]
         if action in ("enable","register","login"):
@@ -323,13 +393,13 @@ class Team:
             with self._db(True) as c:
                 c.execute("DELETE FROM team_sessions WHERE digest=?",(self._token(cookie_header),))
             return {"ok":True},f"{self.cookie_name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0" + ("; Secure" if secure else "")
-        if action not in ("member","members","ballot","vote","resolve"):
+        if action not in ("member","members","screening-progress","ballot","vote","resolve","matrix-ballot","matrix-vote","matrix-resolve"):
             raise TeamError(404,"Operasi tim tidak dikenal.")
         if not user:
             raise TeamError(401,"Aktifkan mode akun lalu masuk.")
         pid=payload.get("id")
-        with self._db(action in ("member","vote","resolve")) as c:
-            level="owner" if action in ("member","resolve") else "write" if action=="vote" else "read"
+        with self._db(action in ("member","vote","resolve","matrix-vote","matrix-resolve")) as c:
+            level="owner" if action in ("member","resolve","matrix-resolve") else "write" if action in ("vote","matrix-vote") else "read"
             role=self._role(c,user,pid,level)
             project=c.execute("SELECT content FROM projects WHERE id=?",(pid,)).fetchone()
             if not project:
@@ -352,4 +422,12 @@ class Team:
                         DO UPDATE SET role=excluded.role""",(pid,account[0],new_role))
             if action in ("members","member"):
                 return {"role":role,"members":self._members(c,pid)},None
+            if action=="screening-progress":
+                mine = {"abstract":[], "full":[]}
+                for row in c.execute("SELECT stage,paper FROM team_votes WHERE pid=? AND uid=?",
+                                     (pid,user["id"])):
+                    mine[row["stage"]].append(row["paper"])
+                return {"mine":mine},None
+            if action.startswith("matrix-"):
+                return self._matrix(c,action,pid,json.loads(project[0]),payload,user,role),None
             return self._screen(c,action,pid,json.loads(project[0]),payload,user,role),None

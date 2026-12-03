@@ -125,6 +125,8 @@ aside { background: var(--sidebar); }
   color:var(--ink);font:800 1.75rem/1 var(--ui-font);letter-spacing:-.045em;
 }
 .brand .brandmark {display:block;width:32px;height:32px;object-fit:contain;background:none;border-radius:0;}
+.brand {text-decoration:none}
+.brand:focus-visible {outline:3px solid var(--green);outline-offset:3px}
 .icon .icon-accent {stroke:light-dark(var(--brand-primary),var(--brand-mint))}
 .local i {background:var(--brand-primary)}
 .navitem { color: var(--muted); padding-block: var(--nav-pad); }

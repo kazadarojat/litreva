@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Litreva · Klip Artikel",
+  "version": "1.0.0",
+  "description": "Tinjau dan simpan metadata artikel ke pustaka Litreva lokal.",
+  "permissions": ["activeTab", "scripting"],
+  "action": { "default_popup": "popup.html", "default_title": "Klip artikel ke Litreva" }
+}

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <title>Klip artikel ke Litreva</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <h1>Klip artikel</h1>
+  <form id="clip">
+    <label>Judul <textarea name="title" maxlength="400" rows="2" required></textarea></label>
+    <label>DOI <input name="doi" maxlength="220"></label>
+    <label>Penulis <input name="authors" maxlength="500"></label>
+    <label>Tahun <input name="year" maxlength="4" inputmode="numeric"></label>
+    <p id="status" role="status">Memeriksa tab aktif…</p>
+    <button type="submit">Tinjau di Litreva</button>
+  </form>
+</body>
+</html>

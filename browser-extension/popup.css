@@ -1,0 +1,7 @@
+body { width: 320px; margin: 16px; background: #f8fafc; color: #1f2937; font: 14px/1.4 system-ui, sans-serif; }
+h1 { font-size: 20px; margin: 0 0 12px; }
+form, label { display: grid; gap: 6px; }
+form { gap: 10px; }
+p { margin: 0; }
+input, textarea, button { font: inherit; padding: 7px 9px; border-radius: 6px; border: 1px solid #94a3b8; }
+button { color: #fff; background: #047a6b; cursor: pointer; }

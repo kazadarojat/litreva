@@ -106,6 +106,7 @@
     if(path==="/api/team/status") return json({enabled:false,user:null});
     if(path==="/api/orcid/status") return json({configured:false,profile:null});
     if(path==="/api/detector") return json({configured:false,reason:localOnly});
+    if(path==="/api/provider"&&method==="GET") return json({can_save:false});
     if(path==="/api/generate/plan") return json(plan(JSON.parse(options.body)));
     const imported=path==="/api/projects/import"?await importProject(url,options.body):null;
     const workspace=readWorkspace();

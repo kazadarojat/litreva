@@ -87,7 +87,7 @@ def _paper(title, authors="", year="", doi="", abstract="", pages=None, origin="
     )
 
 
-def _crossref(path):
+def _crossref(path, *, report_http_errors=False):
     request = urllib.request.Request("https://api.crossref.org/works" + path, headers={
         "User-Agent": "Litreva/1.0 (literature research workspace)", "Accept": "application/json"
     })
@@ -98,6 +98,8 @@ def _crossref(path):
             raise ValueError("Respons Crossref terlalu besar. Persempit pencarian.")
         return json.loads(payload)["message"]
     except urllib.error.HTTPError as error:
+        if report_http_errors:
+            raise
         if error.code == 404:
             raise ValueError("DOI tidak ditemukan di Crossref.") from error
         raise RuntimeError(f"Crossref mengembalikan HTTP {error.code}. Coba lagi atau impor berkas.") from error
@@ -116,7 +118,8 @@ def _work(item):
     return _paper(
         _plain(first("title")), "; ".join(filter(None, names)), years[0][0] if years[0] else "",
         item.get("DOI"), _plain(item.get("abstract")), origin="Crossref", journal=first("container-title"),
-        url=item.get("URL", ""), keywords=_keywords(item.get("subject") or []),
+        url=item.get("URL", ""), article_url=((item.get("resource") or {}).get("primary") or {}).get("URL"),
+        keywords=_keywords(item.get("subject") or []),
         author_names=[{k:a[k] for k in ("family","given","name") if a.get(k)} for a in item.get("author",[])],
         volume=item.get("volume"), issue=item.get("issue"), pagination=item.get("page") or item.get("article-number"),
         references=_reference_dois(ref.get("DOI") or ref.get("unstructured") for ref in item.get("reference", [])),
@@ -124,29 +127,46 @@ def _work(item):
     )
 
 
-def search(query,offset=0,year_from=None,year_to=None):
-    query = _clean(query)
-    if not 1 <= len(query) <= 2000:
-        raise ValueError("Kueri harus berisi 1–2.000 karakter.")
-    doi = _doi(query)
-    if doi:
-        return [_work(_crossref("/" + urllib.parse.quote(doi, safe="")))]
-    if type(offset) is not int or offset<0 or offset>9980:
-        raise ValueError("Halaman pencarian di luar batas.")
+def crossref_query(query, year_from, year_to, fields, *, native_terms=False):
     filters=[]
-    for key,year in [("from-pub-date",year_from),("until-pub-date",year_to)]:
+    if fields.get("issn"):
+        filters.append("issn:"+fields["issn"])
+    for key,year,suffix in [("from-pub-date",year_from,"-01-01"),("until-pub-date",year_to,"-12-31")]:
         if year:
             if not re.fullmatch(r"[1-9]\d{3}",str(year)):
                 raise ValueError("Tahun harus empat digit.")
-            filters.append(key+":"+str(year))
+            filters.append(key+":"+str(year)+(suffix if native_terms else ""))
     if year_from and year_to and int(year_from)>int(year_to):
         raise ValueError("Tahun awal melampaui tahun akhir.")
-    params = urllib.parse.urlencode({
-        "query.bibliographic": query, "rows": 20,"offset":offset,
+    return {
+        **{"query."+key:fields[name] for name,key in
+           (("title","bibliographic" if native_terms else "title"),("author","author"),("journal","container-title")) if fields.get(name)},
+        **({("query" if native_terms else "query.bibliographic"):query} if query else {}),
         **({"filter":",".join(filters)} if filters else {}),
-        "select": "DOI,title,author,issued,abstract,container-title,URL,is-referenced-by-count,type,reference,subject,volume,issue,page",
+    }
+
+
+def search(query,offset=0,year_from=None,year_to=None,fields=None,*,cursor=None,native_terms=False):
+    fields=fields or {}
+    query = _clean(query)
+    if len(query)>2000 or not (query or fields):
+        raise ValueError("Kueri harus berisi 1–2.000 karakter.")
+    doi = _doi(query)
+    if doi:
+        papers=[_work(_crossref("/" + urllib.parse.quote(doi, safe="")))] if not offset else []
+        return (papers,None,len(papers)) if cursor is not None else papers
+    if type(offset) is not int or offset<0:
+        raise ValueError("Halaman pencarian di luar batas.")
+    params = urllib.parse.urlencode({
+        **crossref_query(query,year_from,year_to,fields,native_terms=native_terms),
+        **({"sort":"score","order":"desc"} if native_terms and (query or any(fields.get(key) for key in ("title","author","journal"))) else {}),
+        "rows": 20,**({"offset":offset} if cursor is None else {"cursor":cursor}),
+        "select": "DOI,title,author,issued,abstract,container-title,URL,resource,is-referenced-by-count,type,reference,subject,volume,issue,page",
     })
-    return [_work(item) for item in _crossref("?" + params).get("items", []) if item.get("title")]
+    data=_crossref("?" + params,report_http_errors=True) if native_terms else _crossref("?" + params)
+    items=data.get("items",[])
+    papers=[_work(item) for item in items if item.get("title")]
+    return (papers,data.get("next-cursor") if len(items)==20 else None,data.get("total-results")) if cursor is not None else papers
 
 
 def _ocr_pdf(data, pages):
@@ -175,6 +195,7 @@ def _ocr_pdf(data, pages):
 
 def _pdf(filename, data, digest):
     from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
 
     try:
         reader = PdfReader(io.BytesIO(data))
@@ -182,14 +203,27 @@ def _pdf(filename, data, digest):
             raise ValueError("PDF terkunci. Unggah salinan yang dapat dibaca.")
         if len(reader.pages) > 600:
             raise ValueError("PDF melebihi 600 halaman. Unggah bagian yang relevan.")
-        pages = []
+        pages, table_blocks = [], {}
         total = 0
-        for page in reader.pages:
+        for page_number, page in enumerate(reader.pages,1):
             text = (page.extract_text() or "").replace("\x00", "")
             total += len(text)
             if total > 8_000_000:
                 raise ValueError("Teks PDF terlalu besar. Unggah bagian yang relevan.")
             pages.append(text)
+            if re.search(r"(?im)\b(?:table|tabel)\s*[.:]?\s*\d{1,3}\b",text):
+                try:
+                    layout=(page.extract_text(extraction_mode="layout") or "").replace("\x00","")
+                    blocks=[]
+                    for match in re.finditer(r"(?im)^ *\b(?:table|tabel)\s*[.:]?\s*\d{1,3}\b[^\n]*",layout):
+                        lines=layout[match.start():].splitlines()[:28]
+                        rows=[line.rstrip() for line in lines if line.strip()]
+                        if sum(bool(re.search(r"\S {2,}\S",line)) for line in rows[1:])>=2:
+                            blocks.append("\n".join(rows)[:2600])
+                    if blocks:
+                        table_blocks[str(page_number)]=blocks[:4]
+                except (PdfReadError,ValueError,TypeError,KeyError):
+                    pass
         if not any(text.strip() for text in pages):
             _ocr_pdf(data,pages)
         if not any(text.strip() for text in pages):
@@ -218,13 +252,15 @@ def _pdf(filename, data, digest):
                 authors = re.sub(r"\s*(?:,\s*|\s+and\s+)", "; ", re.sub(r"(?<=\w)[\d*]+", "", lines[-1]))
     doi = info.get("/doi") or ""
     if not _doi(doi):
-        match = DOI_PATTERN.search(_clean(info.get("/Subject")) + " " + first[:3000])
+        labelled=re.search(r"\bDOI\s*:\s*("+DOI_PATTERN.pattern+r")",first,re.I)
+        match=DOI_PATTERN.search(labelled[1] if labelled else _clean(info.get("/Subject"))+" "+first[:3000])
         doi = match.group().rstrip(".,;") if match else ""
     abstract_match = re.search(r"(?is)\babstract\b[:\s]*(.{30,8000}?)(?:\n\s*(?:keywords?|lay summary|introduction)\b|$)", first)
     abstract = abstract_match.group(1) if abstract_match else ""
     # Publication year must come from the article text, not the PDF modification date.
     year = _year(first[:1600])
-    return _paper(title, authors, year, doi, abstract, pages=pages, origin=filename, identity=digest)
+    return _paper(title, authors, year, doi, abstract, pages=pages, origin=filename, identity=digest,
+                  **({"table_blocks":table_blocks} if table_blocks else {}))
 
 
 def _ris(text, filename, digest):
@@ -344,6 +380,147 @@ def _bibtex(text, filename, digest):
     return records
 
 
+PDF_RETRIEVAL_VERSION = 2
+OPEN_PDF_HOSTS = {
+    "europepmc.org","www.ebi.ac.uk","pmc.ncbi.nlm.nih.gov","ftp.ncbi.nlm.nih.gov",
+    "real.mtak.hu","journals.plos.org","arxiv.org","export.arxiv.org","zenodo.org",
+    "osf.io",
+}
+
+
+def _open_pdf_url(url):
+    try:
+        link=urllib.parse.urlsplit(url or "")
+        return (link.scheme=="https" and link.hostname in OPEN_PDF_HOSTS and
+                link.port in (None,443) and not (link.username or link.password))
+    except ValueError:
+        return False
+
+
+class _OpenPdfRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        if not _open_pdf_url(newurl):
+            raise ValueError("Pengalihan PDF menuju situs di luar repositori yang didukung.")
+        return super().redirect_request(req,fp,code,msg,headers,newurl)
+
+
+def _open_pdf_bytes(url):
+    if not _open_pdf_url(url):
+        raise ValueError("Repositori PDF perlu dibuka melalui tautan sumber.")
+    with urllib.request.build_opener(_OpenPdfRedirect()).open(url,timeout=10) as response:
+        return response.read(MAX_UPLOAD+1)
+
+
+def pmc_open_pdf(doi, pmcid=""):
+    import xml.etree.ElementTree as ET
+
+    if not pmcid:
+        args=urllib.parse.urlencode({"ids":doi,"format":"json","idtype":"doi","tool":"litreva"})
+        with urllib.request.urlopen("https://www.ncbi.nlm.nih.gov/pmc/utils/idconv/v1.0/?"+args,timeout=10) as response:
+            match=next((row for row in json.loads(response.read(500_000)).get("records",[])
+                        if _doi(row.get("doi") or "")==doi and re.fullmatch(r"PMC[0-9]+",row.get("pmcid") or "")),None)
+        if not match:
+            return None,None
+        pmcid=match["pmcid"]
+    endpoint="https://www.ncbi.nlm.nih.gov/pmc/utils/oa/oa.fcgi?id="+pmcid+"&format=pdf"
+    with urllib.request.urlopen(endpoint,timeout=10) as response:
+        try:
+            resource=ET.fromstring(response.read(500_000))
+        except ET.ParseError as error:
+            raise ValueError("Respons PMC tidak valid.") from error
+    for link in resource.findall(".//link"):
+        parsed=urllib.parse.urlsplit(link.get("href",""))
+        if link.get("format")=="pdf" and parsed.hostname=="ftp.ncbi.nlm.nih.gov" and parsed.path.startswith("/pub/pmc/"):
+            url="https://ftp.ncbi.nlm.nih.gov"+parsed.path
+            return url,_open_pdf_bytes(url)
+    return None,None
+
+
+def retrieve_open_pdf(paper,openalex_key=""):
+    """Try open PDF locations and verify identity before attaching a document."""
+    doi = _doi(paper.get("doi") or "")
+    status={"provider":"","status":"needs_access","url":"","detail":"",
+            "version":PDF_RETRIEVAL_VERSION,"attempts":[]}
+    pmid=next((match[1] for value in (paper.get("url"),paper.get("article_url"))
+               if (match:=re.fullmatch(r"https://(?:pubmed\.ncbi\.nlm\.nih\.gov/|europepmc\.org/article/MED/)([0-9]+)/?",str(value or "")))), "")
+    if not (doi or pmid):
+        status["detail"]="DOI dan PMID belum tersedia. Buka tautan artikel atau unggah PDF yang sudah diverifikasi."
+        return status,None,None
+
+    def attached(provider,url,raw,exact=False):
+        if not raw.startswith(b"%PDF-") or len(raw)>MAX_UPLOAD:
+            raise ValueError("Sumber tidak mengirim PDF yang dapat diimpor.")
+        parsed=ingest("fulltext.pdf",raw)[0]
+        found=_doi(parsed.get("doi") or "")
+        if (doi and found and found!=doi) or (exact and (not doi or found!=doi)):
+            raise ValueError("Identitas DOI PDF tidak cocok atau tidak dapat dikonfirmasi.")
+        status.update(provider=provider,status="retrieved",url=url,
+                      detail="PDF terbuka terverifikasi dari "+provider+".")
+        return status,parsed,raw
+
+    def failure(provider,error):
+        code=getattr(error,"code",None)
+        temporary=(code==429 or (code is not None and code>=500) or (code is None and isinstance(error,OSError)))
+        status["attempts"].append({"provider":provider,"result":("retry" if temporary else "unusable"),
+                                   "detail":f"HTTP {code}" if code else (str(error) if isinstance(error,ValueError) else "Koneksi gagal.")})
+
+    stored=paper.get("pdf_url")
+    if doi and _open_pdf_url(stored):
+        try:
+            return attached("Tautan PDF dari indeks",stored,_open_pdf_bytes(stored),exact=True)
+        except (OSError,ValueError,RuntimeError) as error:
+            failure("Tautan PDF dari indeks",error)
+
+    lookup=f'DOI:"{doi}"' if doi else f'EXT_ID:{pmid} AND SRC:MED'
+    query=urllib.parse.urlencode({"query":lookup,"format":"json","resultType":"core","pageSize":10})
+    catalog="https://www.ebi.ac.uk/europepmc/webservices/rest/search?"+query
+    pmcid=""
+    try:
+        with urllib.request.urlopen(catalog,timeout=8) as response:
+            result=json.loads(response.read(2_000_000))
+        match=next((row for row in result.get("resultList",{}).get("result",[])
+                    if (_doi(row.get("doi"))==doi if doi else str(row.get("pmid"))==pmid)),{})
+        doi=doi or _doi(match.get("doi"))
+        if re.fullmatch(r"PMC[0-9]+",match.get("pmcid") or ""):
+            pmcid=match["pmcid"]
+        if pmcid and match.get("isOpenAccess")=="Y":
+            url="https://europepmc.org/backend/ptpmcrender.fcgi?accid="+pmcid+"&blobtype=pdf"
+            return attached("Europe PMC",url,_open_pdf_bytes(url))
+        status["attempts"].append({"provider":"Europe PMC","result":"not_found"})
+    except (OSError,ValueError,RuntimeError) as error:
+        failure("Europe PMC",error)
+
+    if doi or pmcid:
+        try:
+            url,raw=pmc_open_pdf(doi,pmcid)
+            if url:
+                return attached("PubMed Central",url,raw)
+            status["attempts"].append({"provider":"PubMed Central","result":"not_found"})
+        except (OSError,ValueError,RuntimeError) as error:
+            failure("PubMed Central",error)
+
+    key=openalex_key or os.getenv("OPENALEX_API_KEY")
+    if doi and key:
+        try:
+            endpoint="https://api.openalex.org/works/doi:"+urllib.parse.quote(doi,safe="/")+ "?"
+            query=urllib.parse.urlencode({"select":"doi,best_oa_location","api_key":key})
+            with urllib.request.urlopen(endpoint+query,timeout=8) as response:
+                work=json.loads(response.read(500_000))
+            best=(work.get("best_oa_location") or {}).get("pdf_url")
+            if _doi(work.get("doi"))==doi and best!=stored and _open_pdf_url(best):
+                return attached("OpenAlex",best,_open_pdf_bytes(best),exact=True)
+            status["attempts"].append({"provider":"OpenAlex","result":"not_found"})
+        except (OSError,ValueError,RuntimeError) as error:
+            failure("OpenAlex",error)
+
+    providers=", ".join(item["provider"] for item in status["attempts"])
+    if any(item["result"]=="retry" for item in status["attempts"]):
+        status.update(status="retry",detail="Gangguan sementara pada pengambilan PDF. Jalur yang diperiksa: "+providers+".")
+    else:
+        status["detail"]="PDF terbuka yang cocok belum ditemukan di "+providers+". Buka sumber atau unggah PDF."
+    return status,None,None
+
+
 def ingest(filename, data):
     filename = PurePath(str(filename).replace("\\", "/")).name
     if not isinstance(data, (bytes, bytearray)) or not data:
@@ -446,58 +623,216 @@ def _csv(state):
 
 def _word(state):
     from docx import Document
-    from docx.shared import Pt
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Mm, Pt, RGBColor
 
     def safe(text):
         return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", str(text or ""))
     doc = Document()
-    doc.core_properties.title = safe(state.get("name"))
-    doc.core_properties.author = "Litreva"
+    front = (state.get("methods") or {}).get("manuscript") or {}
+    title = safe(front.get("title")).strip() or safe(state.get("name")).strip() or "Manuskrip"
+    doc.core_properties.title = title
+    doc.core_properties.author = safe(front.get("authors"))
+    doc.core_properties.keywords = safe(front.get("keywords"))
+    page = doc.sections[0]
+    page.page_width, page.page_height = Mm(210), Mm(297)
+    page.left_margin = page.right_margin = page.top_margin = page.bottom_margin = Mm(25)
+    footer = page.footer.paragraphs[0]
+    footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    page_number = OxmlElement("w:fldSimple")
+    page_number.set(qn("w:instr"), "PAGE")
+    footer._p.append(page_number)
     style = doc.styles["Normal"]
-    style.font.name = "Cambria"
-    style.font.size = Pt(11)
-    doc.add_heading(safe(state.get("name")) or "Manuskrip", 0)
+    style.font.name = "Times New Roman"
+    style.font.size = Pt(12)
+    style.paragraph_format.line_spacing = 1.5
+    style.paragraph_format.space_after = Pt(6)
+    for name, size in (("Title",20),("Heading 1",15),("Heading 2",13),("Heading 3",12)):
+        heading_style=doc.styles[name]
+        heading_style.font.name = "Times New Roman"
+        heading_style.font.size = Pt(size)
+        heading_style.font.bold = True
+        heading_style.font.color.rgb = RGBColor.from_string("171717")
+        heading_style.paragraph_format.keep_with_next = True
+    doc.add_heading(title, 0)
+    for key in ("authors","affiliation"):
+        for line in safe(front.get(key)).splitlines():
+            if line.strip():
+                doc.add_paragraph(line.strip())
+    keywords = safe(front.get("keywords")).strip()
+    english = str(state.get("language") or "").strip().lower() in {"en","en-us","en-gb","english","inggris","bahasa inggris"}
+    keyword_label = "Keywords" if english else "Kata kunci"
     papers = state.get("papers") or []
     draft = safe(state.get("draft"))
     if not draft.strip():
-        raise ValueError("Naskah kosong. Tulis atau buat draf sebelum mengekspor ke Word.")
+        raise ValueError("Naskah kosong. Tulis atau buat draf sebelum mengekspor full paper.")
     used = {}
-    def cite(m):
-        key = m.group(1)
-        paper = next((p for p in papers if p.get("id") == key), None)
-        if not paper and key.isdigit() and 0 < int(key) <= len(papers):
-            paper = papers[int(key)-1]
-        if not paper:
-            return m.group()
-        used[paper["id"]] = paper
-        return f"[{list(used).index(paper['id']) + 1}]"
+    citation_style=state.get("citation_style","existing")
+    if citation_style not in {"existing","apa","vancouver"}:
+        raise ValueError("Pilih gaya sitasi yang valid.")
+    by_id={paper["id"]:paper for paper in papers}
+
+    def names(paper):
+        if paper.get("author_names"):
+            return [entry if entry.get("family") else {"literal":entry.get("literal") or entry.get("name","")}
+                    for entry in paper["author_names"]]
+        return [{"family":value.split(",",1)[0].strip(),"given":value.split(",",1)[1].strip()}
+                if "," in value else {"literal":value} for value in _authors(paper)]
+
+    def short_author(paper):
+        others=[entry.get("family") or entry.get("literal") for entry in names(paper)]
+        if not others:
+            return paper.get("title") or "—"
+        if len(others)==2:
+            return " & ".join(others)
+        return others[0]+(" et al." if len(others)>2 else "")
+
+    def track(paper):
+        used[paper["id"]]=paper
+        return list(used).index(paper["id"])+1
+
+    def explicit(match):
+        keys=match.group(1).split(";")
+        if not all(key in by_id for key in keys):
+            raise ValueError("Salah satu referensi tertaut sudah tidak tersedia dalam pustaka.")
+        refs=[by_id[key] for key in dict.fromkeys(keys)]
+        numbers=[track(paper) for paper in refs]
+        if citation_style=="apa":
+            return "("+"; ".join(sorted(f"{short_author(paper)}, {_year(paper.get('year')) or 'n.d.'}"
+                                        for paper in refs))+")"
+        return "["+", ".join(map(str,numbers))+"]"
     # Accepted proposals already carry a bibliography whose numbers refer to
     # cited papers in evidence order, independent of the library sort order.
-    has_bibliography = bool(re.search(r"(?im)^\s*(?:#{1,6}\s*)?(?:references|daftar pustaka)\s*$", draft))
+    bibliography=re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:references|daftar pustaka|referensi|bibliography|referencias|bibliograf[ií]a|références|bibliographie|literaturverzeichnis|literatur|referências)[ \t]*$",draft)
+    has_bibliography=bool(bibliography)
+    if citation_style!="existing" and bibliography:
+        tail=draft[bibliography.end():].strip()
+        body=draft[:bibliography.start()]
+        old_refs={}
+        for ref in re.finditer(r"(?m)^\[(\d+)\]\s+(.+)$",tail):
+            text=ref[2]
+            doi=re.search(r"https://doi\.org/(\S+)$",text)
+            matches=[paper for paper in papers if doi and _doi(paper.get("doi"))==_doi(doi[1].rstrip(".;,"))]
+            if not matches:
+                matches=[paper for paper in papers if paper.get("title") and f". {paper['title']}." in text]
+            if len(matches)==1:
+                old_refs[ref[1]]=matches[0]["id"]
+        if not tail or (len(old_refs)==len(tail.splitlines()) and all(
+                value.strip() in old_refs for match in re.finditer(r"\[([0-9]+(?:,\s*[0-9]+)*)\]",body)
+                for value in match[1].split(","))):
+            draft=re.sub(r"\[([0-9]+(?:,\s*[0-9]+)*)\]",
+                         lambda match:"[@"+ ";".join(old_refs[value.strip()] for value in match[1].split(","))+"]",body) if tail else body
+            has_bibliography=False
+        else:
+            raise ValueError("Daftar pustaka lama memiliki entri tanpa kecocokan unik. Periksa referensi dan sisipkan sitasi tertaut sebelum mengubah gaya.")
+    if citation_style=="existing" and has_bibliography and re.search(r"\[@",draft):
+        raise ValueError("Untuk menggabungkan sitasi tertaut dengan daftar pustaka, pilih APA atau Vancouver.")
     if not has_bibliography:
-        draft = re.sub(r"\[([A-Za-z0-9_-]+)\]", cite, draft)
+        def link_legacy(match):
+            key=match[1]
+            if key in by_id:
+                return "[@"+key+"]"
+            if key.isdigit() and 0<int(key)<=len(papers):
+                return "[@"+papers[int(key)-1]["id"]+"]"
+            return match[0]
+        draft=re.sub(r"\[([A-Za-z0-9_-]+)\]",link_legacy,draft)
+    draft=re.sub(r"\[@([A-Za-z0-9_-]+(?:;[A-Za-z0-9_-]+)*)\]",explicit,draft)
     lines = draft.strip().splitlines()
-    if lines[0].strip().lstrip("#").strip() == safe(state.get("name")).strip():
+    if lines and lines[0].strip().lstrip("#").strip() in {title,safe(state.get("name")).strip()}:
         lines = lines[1:]
     outline = state.get("outline") or ""
     headings = {x.strip().lstrip("#").strip() for x in outline.splitlines()} if isinstance(outline, str) else set()
-    headings.update(("Abstrak", "Pendahuluan", "Metode penelusuran", "Hasil sintesis", "Pembahasan",
+    headings.update(("Abstrak", "Pendahuluan", "Metode", "Hasil", "Referensi", "Deklarasi dan informasi tambahan",
+        "Methods", "Results", "Declarations", "Metode penelusuran", "Hasil sintesis", "Pembahasan",
         "Keterbatasan", "Kesimpulan", "Daftar pustaka", "Abstract", "Introduction", "Search methods",
         "Findings", "Discussion", "Limitations", "Conclusion", "References"))
-    for line in lines:
-        line = line.strip()
+    abstract_started=False
+    def add_keywords():
+        paragraph=doc.add_paragraph()
+        paragraph.add_run(keyword_label+": ").bold=True
+        paragraph.add_run(keywords)
+    if keywords and not any(line.strip().lstrip("#").strip().casefold() in {"abstrak","abstract"} for line in lines):
+        add_keywords()
+        keywords=""
+    position=0
+    while position<len(lines):
+        line=lines[position].strip()
+        position+=1
         if not line:
             continue
+        if line.startswith("|") and line.endswith("|") and position<len(lines):
+            split=lambda row:[cell.strip() for cell in row.strip().strip("|").split("|")]
+            fields=split(line)
+            rule=lines[position].strip()
+            separators=split(rule)
+            if (2<=len(fields)<=12 and rule.startswith("|") and len(fields)==len(separators)
+                and all(re.fullmatch(r":?-{3,}:?",cell) for cell in separators)):
+                table=doc.add_table(rows=1,cols=len(fields))
+                table.style="Table Grid"
+                for cell,value in zip(table.rows[0].cells,fields):
+                    cell.paragraphs[0].add_run(value).bold=True
+                position+=1
+                while position<len(lines):
+                    row=lines[position].strip()
+                    if not row.startswith("|") or not row.endswith("|") or len(split(row))!=len(fields):
+                        break
+                    for cell,value in zip(table.add_row().cells,split(row)):
+                        cell.text=value
+                    position+=1
+                continue
         heading = re.match(r"^(#{1,6})\s+(.+)$", line)
+        label=heading[2] if heading else line if line in headings else None
+        if label and abstract_started and keywords:
+            add_keywords()
+            keywords=""
+        if label and label.casefold() in {"abstrak","abstract"}:
+            abstract_started=True
         if heading:
             doc.add_heading(heading[2], min(len(heading[1]), 3))
         elif line in headings:
             doc.add_heading(line, 1)
         else:
             doc.add_paragraph(line)
+    if keywords:
+        add_keywords()
     if used:
         doc.add_heading("Daftar pustaka", 1)
-        for index, paper in enumerate(used.values(), 1):
+        ordered=list(used.values())
+        if citation_style=="apa":
+            ordered.sort(key=lambda paper:(short_author(paper).casefold(),_year(paper.get("year")) or "",paper.get("title","").casefold()))
+        for index, paper in enumerate(ordered, 1):
+            if citation_style in {"apa","vancouver"}:
+                paragraph=doc.add_paragraph()
+                authors=names(paper)
+                def author_text(author):
+                    if not author.get("family"):
+                        return author.get("literal") or "—"
+                    initials=[part[0] for part in re.findall(r"[^\W\d_]+",author.get("given") or "")]
+                    if citation_style=="apa":
+                        return author["family"]+(", "+" ".join(part+"." for part in initials) if initials else "")
+                    return author["family"]+(" "+"".join(initials) if initials else "")
+                people=[author_text(author) for author in authors]
+                title=safe(paper.get("title")).rstrip(".")
+                year=safe(paper.get("year")) or "n.d."
+                journal=safe(paper.get("journal"))
+                volume,issue,pages=(safe(paper.get(field)) for field in ("volume","issue","pagination"))
+                doi=_doi(paper.get("doi"))
+                if citation_style=="apa":
+                    show=(", ".join(people[:19])+", … "+people[-1] if len(people)>20 else
+                          ", ".join(people[:-1])+(", " if len(people)>2 else " ")+"& "+people[-1] if len(people)>1 else
+                          people[0] if people else "")
+                    paragraph.add_run(f"{show.rstrip('.')+'. ' if show else ''}({year}). {title}. ")
+                    if journal or volume:
+                        paragraph.add_run(", ".join(filter(None,(journal,volume)))).italic=True
+                    paragraph.add_run((f"({issue})" if issue else "")+(f", {pages}" if pages else "")
+                                      +("." if journal or volume else "")+(f" https://doi.org/{doi}" if doi else ""))
+                else:
+                    publication=(year+(f";{volume}" if volume else "")+(f"({issue})" if issue else "")+(f":{pages}" if pages else ""))
+                    paragraph.add_run(f"{index}. "+" ".join(part+"." for part in (", ".join(people),title,journal,publication) if part)
+                                      +(f" doi:{doi}" if doi else ""))
+                continue
             citation = ". ".join(safe(paper.get(k)).rstrip(".") for k in ("authors", "year", "title", "journal") if paper.get(k))
             if paper.get("doi"):
                 citation += ". https://doi.org/" + safe(paper["doi"])
@@ -509,6 +844,8 @@ def _word(state):
         doc.add_heading("Klaim yang perlu diperiksa", 1)
         for item in warnings:
             doc.add_paragraph(safe(item))
+    from research_exports import append_manuscript_material
+    append_manuscript_material(doc,state)
     buffer = io.BytesIO()
     doc.save(buffer)
     return buffer.getvalue()
@@ -538,6 +875,9 @@ def export(fmt, state):
     stem = re.sub(r"[^\w -]", "", unicodedata.normalize("NFKD", state.get("name") or "Litreva"))[:75].strip() or "Litreva"
     if fmt == "docx":
         return _word(state), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", stem + ".docx"
+    if fmt == "pdf":
+        import research_exports
+        return research_exports.manuscript_pdf(_word(state)), "application/pdf", stem + ".pdf"
     if fmt in ("latex","poster","pptx"):
         import research_exports
         return research_exports.export(state,fmt,stem)

@@ -34,36 +34,201 @@ window.teamUI = (() => {
       location.assign(result.url);
     });
   }
+  async function profileRequest(action, payload={}) {
+    const response=await fetch("/api/profile/"+action,{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(payload)});
+    if (!response.ok) {
+      const result=await response.json().catch(()=>({}));
+      throw Object.assign(Error(result.error||"Profil peneliti belum dapat dibuka."),{status:response.status});
+    }
+    return action==="export"?response.blob():response.json();
+  }
+  const profileIds=["Scopus Author ID","Web of Science ID","Google Scholar ID","SINTA ID"];
+  const demoAvatarKey="litrevaDemoAvatar";
+
+  function researcherAvatar(profile) {
+    const avatar=profile.avatar||{};
+    if(avatar.kind==="photo"&&/^[a-z0-9+/=]+$/i.test(avatar.value))return '<img alt="Foto profil" src="data:image/jpeg;base64,'+text(avatar.value)+'">';
+    return text(avatar.kind==="emoji"?avatar.value:profile.name.trim().split(/\s+/).slice(-2).map(part=>part[0].toUpperCase()).join(""));
+  }
+
+  function researcherField(label,key,value="",multiline=false,max=200) {
+    return '<label>'+text(label)+(multiline?'<textarea rows="3" name="'+text(key)+'" maxlength="'+max+'">'+text(value)+'</textarea>'
+      :'<input name="'+text(key)+'" maxlength="'+max+'" value="'+text(value)+'">')+'</label>';
+  }
+
+  function publicationCharts(works) {
+    const years=new Map(), types=new Map();
+    for(const {year,type} of works){
+      if(/^\d{4}$/.test(year??""))years.set(year,(years.get(year)||0)+1);
+      const category=type||"Belum diklasifikasikan";
+      types.set(category,(types.get(category)||0)+1);
+    }
+    function chart(title, entries){
+      const maximum=Math.max(1,...entries.map(([,count])=>count));
+      return '<section class="profile-section profile-chart"><h3>'+title+'</h3>'
+        +(entries.length?'<ul>'+entries.map(([label,count])=>'<li><span>'+text(label)+'</span><span class="profile-bar" aria-hidden="true"><i style="width:'+Math.round(count/maximum*100)+'%"></i></span><strong>'+count+'</strong></li>').join("")+'</ul>'
+          :'<p class="muted">Belum ada tahun publikasi yang tersedia.</p>')+'</section>';
+    }
+    return '<div class="profile-chart-grid">'+chart("Publikasi per tahun",[...years].sort((a,b)=>b[0]-a[0]))
+      +chart("Jenis publikasi",[...types].sort((a,b)=>b[1]-a[1]))+'</div>';
+  }
+  function profileHistory(label,items) {
+    const tableSections={"Pendidikan":["Periode","Program","Institusi"],
+      "Pengalaman profesional":["Periode","Posisi"],
+      "Sertifikasi dan pelatihan":["Tahun","Pelatihan"],
+      "Penghargaan":["Tahun","Penghargaan"]};
+    const cols=tableSections[label];
+    const content=cols?'<div class="profile-table-wrap" tabindex="0" role="region" aria-label="'+text(label)+'"><table class="profile-table"><thead><tr>'
+      +cols.map(col=>'<th scope="col">'+col+'</th>').join("")+'</tr></thead><tbody>'
+      +items.map(row=>{const parts=row.split(" · ");return '<tr>'+cols.map((_,i)=>'<td>'+text(parts[i]||"—")+'</td>').join("")+'</tr>';}).join("")
+      +'</tbody></table></div>':profileList(items,item=>item);
+    return '<details class="profile-section"'+(label==="Pendidikan"?" open":"")+'><summary>'+text(label)+' <span class="muted">('+items.length+')</span></summary>'+content+'</details>';
+  }
+
   async function profile(root, startArticle){
     root.innerHTML='<section class="panel stack" id="researcher-details"></section>';
     const body=root.firstElementChild;
     try{
-      const {user}=await request("status");
-      if(!user)return account();
-      const config=await orcidRequest("status");
+      const data=await profileRequest("status");
       if(!root.isConnected)return;
-      const record=config.profile;
-      body.innerHTML='<h2>'+text(record?.name||user.name)+'</h2>';
-      if(record){
-        const sandbox=config.sandbox?"sandbox.orcid.org":"orcid.org";
-        body.insertAdjacentHTML("beforeend",'<p><a target="_blank" rel="noopener noreferrer" href="https://'+sandbox+'/'+text(record.orcid)+'">'+text(record.orcid)+'</a></p>'
-          +(record.unavailable?'<p class="notice">ORCID terhubung. Rekaman publik belum berhasil disinkronkan.</p>':"")
-          +'<dl class="stack">'+[["Email",record.emails],["Scopus ID",record.scopus],["Kata kunci",record.keywords],["Negara / wilayah",record.countries]]
-            .map(([label,values])=>'<div><dt><strong>'+label+'</strong></dt><dd>'+text(values?.join(", ")||"Tidak tersedia di rekaman publik")+'</dd></div>').join("")+'</dl>'
-          +'<details open><summary>Afiliasi pekerjaan ('+(record.employment?.length||0)+')</summary>'
-          +profileList(record.employment,entry=>[entry.organization,entry.role,entry.department,entry.country,
-              [entry.start,entry.end].filter(Boolean).join("–")].filter(Boolean).join(" · "))+'</details>'
-          +'<details><summary>Karya ('+(record.works?.length||0)+')</summary>'
-          +profileList(record.works,entry=>[entry.title,entry.journal,entry.year,entry.type,entry.doi&&"DOI "+entry.doi].filter(Boolean).join(" · "))+'</details>');
-      }else{
-        body.insertAdjacentHTML("beforeend",'<p>Hubungkan ORCID ke akun Litreva ini untuk mengisi profil peneliti.</p>');
-        if(!config.configured&&location.origin==="http://127.0.0.1:8765")
-          body.insertAdjacentHTML("beforeend",'<p>Untuk akun yang memakai ORCID, <a href="https://127.0.0.1:8766/#profile">buka Profil Peneliti di Litreva HTTPS</a>.</p>');
+      const {profile:person,custom={}}=data;
+      if(!person){
+        body.innerHTML='<h2>Litreva ID</h2><p>Masuk dengan akun Litreva untuk mengelola profil peneliti.</p>'
+          +'<div><button class="btn" id="profile-account">Akun dan sesi</button></div>';
+        body.querySelector("#profile-account").onclick=account;
+        return;
       }
-      orcidForm(body,config,record?"Sinkronkan profil dari ORCID":"Hubungkan ORCID",record?.orcid);
-      if(record) articleForm(root,record,startArticle);
+      if(person.demo&&!person.has_avatar){
+        try{
+          const legacy=JSON.parse(localStorage.getItem(demoAvatarKey)||"null");
+          if(legacy){
+            const result=await profileRequest("save",{avatar:legacy});
+            person.avatar=result.profile.avatar;
+            localStorage.removeItem(demoAvatarKey);
+          }
+        }catch{}
+      }
+      const workCount=person.works.length;
+      const metrics=Object.entries(person.metrics).filter(([label])=>label!=="Proyek aktif");
+      if(!metrics.length)metrics.push(["Publikasi tercatat",workCount]);
+      metrics.push(["Proyek ruang kerja",catalog.projects.length]);
+      const identifiers=Object.entries(person.identifiers);
+      const idHtml=identifiers.map(([name,value])=>{
+        const id=String(value), old=name==="ORCID"&&/^[\d-]{18}[\dX]$/.test(id)?"https://orcid.org/"+id:
+          name==="Scopus Author ID"&&/^\d+$/.test(id)?"https://www.scopus.com/authid/detail.uri?authorId="+id:null;
+        return '<div><dt>'+text(name)+'</dt><dd>'+(old?'<a href="'+text(old)+'" target="_blank" rel="noopener noreferrer">'+text(id)+'</a>':text(id))+'</dd></div>';
+      }).join("");
+      body.classList.add("litreva-id");
+      body.innerHTML='<div class="profile-hero"><div class="profile-avatar" aria-label="Avatar profil">'+researcherAvatar(person)+'</div>'
+        +'<div class="profile-identity"><small>Litreva ID · '+text(person.id)+'</small><h2>'+text(person.name)+'</h2>'
+        +(person.headline?'<p>'+text(person.headline)+'</p>':'')
+        +'<p class="muted">'+text([person.institution,person.location].filter(Boolean).join(" · "))+'</p></div></div>'
+        +(person.demo?'<p class="notice">Profil simulasi. Identifier, afiliasi, metrik, dan publikasi di halaman ini adalah contoh.</p>':'')
+        +'<div class="actions"><button class="btn" data-profile-export="md">Ekspor Litreva ID (MD)</button>'
+        +'<button class="btn" data-profile-export="pdf">Ekspor Litreva ID (PDF)</button>'
+        +'</div>'
+        +'<dl class="profile-metrics">'+metrics.map(([label,value])=>'<div><dt>'+text(label)+'</dt><dd>'+text(value)+'</dd></div>').join("")+'</dl>'
+        +(workCount?publicationCharts(person.works):'')
+        +'<details class="profile-editor"><summary>Edit profil dan avatar</summary><form class="stack" id="litreva-profile-edit">'
+        +'<div class="profile-fields">'+researcherField("Judul profesional","headline",custom.headline??person.headline)
+        +researcherField("Institusi","institution",custom.institution??person.institution)+researcherField("Lokasi","location",custom.location??person.location,false,120)
+        +researcherField("Kata kunci, pisahkan dengan koma","keywords",(custom.keywords??person.keywords).join(", "),false,6000)
+        +profileIds.map(key=>researcherField(key,key,custom.identifiers?.[key]??person.identifiers[key],false,120)).join("")+'</div>'
+        +researcherField("Biografi akademik","bio",custom.bio??person.bio,true,4000)+researcherField("Biography","bio_en",custom.bio_en??person.bio_en,true,4000)
+        +'<div class="profile-fields"><label>Jenis avatar<select name="kind"><option value="keep">Pertahankan avatar</option><option value="photo">Unggah foto</option>'
+        +'<option value="emoji">Gunakan emoji</option><option value="initials">Gunakan inisial</option></select></label>'
+        +'<label hidden data-avatar-input="photo">Foto JPG, PNG, atau WebP<input name="photo" type="file" accept="image/jpeg,image/png,image/webp"></label>'
+        +'<label hidden data-avatar-input="emoji">Emoji<input name="emoji" maxlength="24" placeholder="🎓" value="'+text(person.avatar?.kind==="emoji"?person.avatar.value:"")+'"></label></div>'
+        +'<div><button class="primary" type="submit">Simpan profil</button></div></form></details>'
+        +'<div class="profile-layout"><section class="profile-section"><h3>Biografi akademik</h3>'
+        +(person.bio?'<p class="profile-bio">'+text(person.bio)+'</p>':'<p class="muted">Biografi belum diisi.</p>')
+        +(person.bio_en?'<details><summary>English biography</summary><p class="profile-bio" lang="en">'+text(person.bio_en)+'</p></details>':'')+'</section>'
+        +'<div class="profile-side"><section class="profile-section"><h3>Identitas akademik</h3>'
+        +(idHtml?'<dl class="profile-identifiers">'+idHtml+'</dl>':'<p class="muted">Belum ada identifier akademik.</p>')+'</section>'
+        +'<section class="profile-section"><h3>Kata kunci</h3>'
+        +(person.keywords.length?'<ul class="profile-keywords">'+person.keywords.map(term=>'<li>'+text(term)+'</li>').join("")+'</ul>':'<p class="muted">Belum ada kata kunci.</p>')+'</section></div></div>'
+        +'<section class="profile-section"><div class="profile-works-head"><h3>Publikasi <span class="muted">('+workCount+')</span></h3>'
+        +(workCount?'<label>Cari publikasi<input type="search" id="profile-work-filter" placeholder="Judul, tahun, atau jenis"></label></div>'
+          +'<div class="profile-table-wrap" role="region" aria-label="Tabel publikasi" tabindex="0"><table class="profile-table" id="profile-works"><thead><tr>'
+          +'<th scope="col">Tahun</th><th scope="col">Judul dan sumber</th><th scope="col">Jenis</th></tr></thead><tbody>'
+          +person.works.slice().sort((a,b)=>(Number(b.year)||0)-(Number(a.year)||0)).map(work=>{
+            const doi=String(work.doi||"").replace(/^https?:\/\/(?:dx\.)?doi\.org\//i,"");
+            const link=/^10\.\d{4,9}\/[^\s<>"]+$/.test(doi)?"https://doi.org/"+doi.split("/").map(part=>encodeURIComponent(part.toWellFormed())).join("/"):"";
+            return '<tr><td>'+text(work.year||"—")+'</td><td><strong>'+text(work.title||"Judul tidak tersedia")+'</strong>'
+              +(work.journal?'<small>'+text(work.journal)+'</small>':'')
+              +(link?'<a class="profile-doi" href="'+text(link)+'" target="_blank" rel="noopener noreferrer">'+text("DOI "+doi)+'</a>':'')
+              +'</td><td>'+text(work.type||"—")+'</td></tr>';
+          }).join("")+'</tbody></table></div><p id="profile-no-works" role="status" hidden>Publikasi tidak ditemukan.</p>'
+          :'</div><p class="muted">Belum ada publikasi di profil ini.</p>')+'</section>'
+        +Object.entries(person.sections).filter(([,items])=>items.length)
+          .map(([label,items])=>profileHistory(label,items)).join("")
+        +'<section class="profile-section" id="profile-orcid"><h3>Sinkronisasi ORCID</h3></section>';
+
+      const filter=body.querySelector("#profile-work-filter");
+      if(filter)filter.oninput=()=>{
+        const query=filter.value.trim().toLocaleLowerCase();
+        let matches=0;
+        for(const item of body.querySelectorAll("#profile-works tbody tr")){
+          item.hidden=!item.textContent.toLocaleLowerCase().includes(query);
+          if(!item.hidden)matches++;
+        }
+        body.querySelector("#profile-no-works").hidden=matches>0;
+      };
+      const editor=body.querySelector("#litreva-profile-edit");
+      const kind=editor.elements.kind;
+      kind.onchange=()=>editor.querySelectorAll("[data-avatar-input]").forEach(label=>label.hidden=label.dataset.avatarInput!==kind.value);
+      editor.elements.photo.onchange=()=>{kind.value="photo";kind.onchange();};
+      formHandler(editor,editor,async fields=>{
+        delete fields.photo;
+        if(kind.value!=="keep"){
+          let value=kind.value==="emoji"?fields.emoji.trim():"";
+          if(kind.value==="photo"){
+            const file=editor.elements.photo.files[0];
+            if(!file||file.size>5*1024*1024)throw Error("Pilih gambar JPG, PNG, atau WebP hingga 5 MB.");
+            value=await new Promise((resolve,reject)=>{
+              const reader=new FileReader();
+              reader.onload=()=>resolve(reader.result.split(",")[1]);
+              reader.onerror=()=>reject(Error("Gambar tidak dapat dibaca."));
+              reader.readAsDataURL(file);
+            });
+          }
+          fields.avatar={kind:kind.value,value};
+        }
+        await profileRequest("save",fields);
+        await profile(root,startArticle);
+        notify("Profil disimpan.");
+      });
+      for(const button of body.querySelectorAll("[data-profile-export]")){
+        button.onclick=async()=>{
+          button.disabled=true;
+          try{
+            const format=button.dataset.profileExport;
+            const blob=await profileRequest("export",{format});
+            const url=URL.createObjectURL(blob);
+            const download=document.createElement("a");
+            download.href=url;
+            download.download=person.id+"."+format;
+            download.click();
+            setTimeout(()=>URL.revokeObjectURL(url),1000);
+          }catch(err){error(body,err.message);}
+          finally{button.disabled=false;}
+        };
+      }
+      {
+        attachDemo();
+        const orcid=body.querySelector("#profile-orcid");
+        try{
+          const config=await orcidRequest("status");
+          if(!config.configured&&location.origin==="http://127.0.0.1:8765")
+            orcid.insertAdjacentHTML("beforeend",'<p><a href="https://127.0.0.1:8766/#profile">Buka jalur HTTPS untuk ORCID</a></p>');
+          orcidForm(orcid,config,config.profile?"Sinkronkan profil dari ORCID":"Hubungkan ORCID",config.profile?.orcid);
+        }catch(err){error(orcid,err.message);}
+        if(root.isConnected)articleForm(root,person,startArticle);
+      }
     }catch(err){error(body,err.message);}
   }
+
   function articleForm(root,record,startArticle){
     const keywords=record.keywords||[], works=(record.works||[]).filter(item=>item.title);
     if(!keywords.length&&!works.length)return;
@@ -138,8 +303,8 @@ window.teamUI = (() => {
       const state=await request("status");
       const config=state.enabled?await orcidRequest("status"):null;
       if (state.enabled && state.user) {
-        body.innerHTML='<p>Masuk sebagai <strong>'+text(state.user.name)+'</strong> ('+text(state.user.login)+').</p><button type="button" class="btn" data-action="logout">Keluar dari akun</button>';
-        body.querySelector("button").onclick=async()=>{
+        body.innerHTML='<p>Masuk sebagai <strong>'+text(state.user.name)+'</strong> ('+text(state.user.login)+').</p><div class="team-actions"><button type="button" class="btn" data-action="logout">Keluar dari akun</button></div>';
+        body.querySelector("[data-action=logout]").onclick=async()=>{
           try { await request("logout"); location.reload(); } catch(e) {error(body,e.message);}
         };
         return;
@@ -150,10 +315,11 @@ window.teamUI = (() => {
           mode==="register"?'<p>Daftarkan akun pada perangkat ini. Pemilik dapat menambahkan akun ini ke proyek melalui ID akun.</p>':'<p>Masuk untuk membuka proyek privat Anda pada perangkat ini.</p>')+
           '<form class="team-form">'+(creating?'<label>Nama tampilan<input name="name" maxlength="100" autocomplete="name" required></label>':'')+
           '<label>ID akun<input name="login" autocomplete="username" minlength="3" maxlength="120" required autocapitalize="none"></label>'+
-          '<label>Kata sandi<input type="password" name="password" maxlength="256" autocomplete="'+(creating?'new-password':'current-password')+'" '+(creating?'minlength="10"':'')+' required></label>'+
+          '<label>Kata sandi<input type="password" name="password" maxlength="256" autocomplete="'+(creating?'new-password':'current-password')+'" required></label>'+
           (mode==="enable"?'<label class="team-check"><input type="checkbox" name="confirm" required> Saya menyetujui penguncian ruang kerja ini.</label>':'')+
           '<div class="team-actions"><button type="submit" class="btn primary">'+({login:"Masuk",register:"Daftarkan akun",enable:"Aktifkan mode akun"}[mode])+'</button>'+
-          (state.enabled?'<button type="button" class="btn" data-switch>'+ (mode==="login"?"Buat akun":"Kembali ke masuk")+'</button>':'')+'</div></form>';
+          (state.enabled?'<button type="button" class="btn" data-switch>'+ (mode==="login"?"Buat akun":"Kembali ke masuk")+'</button>':'')
+          +'</div></form>';
         formHandler(body.querySelector("form"),body,async data=>{
           if(mode==="enable")data.confirm=data.confirm==="on";
           await request(mode,data); location.reload();
@@ -190,10 +356,22 @@ window.teamUI = (() => {
       +'<div class="actions screening-stages"><button type="button" class="btn" data-stage="abstract">Judul dan abstrak</button>'
       +'<button type="button" class="btn" data-stage="full">Teks lengkap</button></div>'
       +'<div class="grid"><label>Cari studi<input type="search" data-filter placeholder="Judul, penulis, abstrak, atau tag"></label>'
-      +'<label>Status antrean<select data-queue><option value="all">Semua</option><option value="pending">Dalam peninjauan</option><option value="include">Sertakan</option><option value="exclude">Keluarkan</option><option value="unavailable">Laporan tidak diperoleh</option></select></label></div>'
-      +'<label>Artikel<select data-paper></select></label><section class="team-ballot stack" aria-live="polite"></section>';
+      +'<label>Status antrean<select data-queue><option value="all">Semua</option><option value="mine-pending" hidden>Belum saya nilai</option><option value="pending">Dalam peninjauan</option><option value="include">Sertakan</option><option value="exclude">Keluarkan</option><option value="unavailable">Laporan tidak diperoleh</option></select></label></div>'
+      +'<label>Urutan<select data-screen-order><option value="">Urutan pustaka</option><option value="priority">Prioritas dari konsensus tim</option></select></label>'
+      +'<p role="status" data-screen-order-status></p><label>Artikel<select data-paper></select></label>'
+      +'<div class="actions"><button type="button" class="btn" data-screen-prev>Sebelumnya</button><output data-screen-position></output>'
+      +'<button type="button" class="btn" data-screen-next>Berikutnya</button></div><section class="team-ballot stack" aria-live="polite"></section>';
     const panel=body.querySelector(".team-ballot"), article=body.querySelector("[data-paper]");
     const search=body.querySelector("[data-filter]"),queue=body.querySelector("[data-queue]");
+    const order=body.querySelector("[data-screen-order]");
+    const previousButton=body.querySelector("[data-screen-prev]"), nextButton=body.querySelector("[data-screen-next]");
+    const position=body.querySelector("[data-screen-position]");
+    const mine={abstract:new Set(),full:new Set()};
+    try{
+      const progress=await request("screening-progress",{id:projectId});
+      for(const stage of ["abstract","full"])mine[stage]=new Set(progress.mine[stage]);
+      queue.querySelector('[value="mine-pending"]').hidden=false;
+    }catch(error){notify(error.message);}
     let seq=0, stage="abstract", decisionsByPaper=project?.official_decisions||{};
     const protocol=body.querySelector("[data-protocol]");
     if(protocol) protocol.onsubmit=event=>{
@@ -210,12 +388,16 @@ window.teamUI = (() => {
     };
     function updateQueue(){
       const previous=article.value, query=search.value.trim().toLocaleLowerCase();
-      const list=evidence.filter(p=>{
-        const record=decisionsByPaper[p.id];
-        return (!project||stage==="abstract"||record?.abstract?.vote==="include") &&
-          (queue.value==="all"||(record?.[stage]?.vote||"pending")===queue.value) &&
-          [p.title,p.authors,p.abstract,...(p.tags||[])].some(value=>String(value||"").toLocaleLowerCase().includes(query));
-      });
+      const eligible=evidence.filter(p=>!project||stage==="abstract"||decisionsByPaper[p.id]?.abstract?.vote==="include");
+      const official=paper=>decisionsByPaper[paper.id]?.[stage]?.vote;
+      const list=eligible.filter(p=>
+          (queue.value==="all"||(queue.value==="mine-pending"? !mine[stage].has(p.id)&&!official(p):(official(p)||"pending")===queue.value)) &&
+          [p.title,p.authors,p.abstract,...(p.tags||[])].some(value=>String(value||"").toLocaleLowerCase().includes(query)));
+      const scores=order.value==="priority"?window.screeningPriority(eligible,official):null;
+      if(scores)list.sort((a,b)=>Number(Boolean(official(a)))-Number(Boolean(official(b)))||scores.get(b.id)-scores.get(a.id));
+      body.querySelector("[data-screen-order-status]").textContent=order.value==="priority"
+        ?scores?"Prioritas memakai keputusan tim yang sudah final pada tahap ini.":"Prioritas perlu setidaknya satu keputusan tim final sertakan dan satu keluarkan."
+        :"";
       for(const button of body.querySelectorAll("[data-stage]")) button.setAttribute("aria-pressed",String(button.dataset.stage===stage));
       article.innerHTML=list.map(p=>'<option value="'+text(p.id)+'">'+text(p.title)+'</option>').join("");
       article.disabled=!list.length;
@@ -225,6 +407,10 @@ window.teamUI = (() => {
     async function load() {
       const rid=++seq;
       const context={id:projectId,paper:article.value,stage};
+      const index=article.selectedIndex, total=article.options.length;
+      previousButton.disabled=index<=0;
+      nextButton.disabled=index<0||index>=total-1;
+      position.textContent=index<0?"0 / 0":(index+1)+" / "+total;
       if(!context.paper){panel.textContent="Tidak ada artikel pada antrean ini.";return;}
       panel.innerHTML="<p>Memuat keputusan…</p>";
       try {
@@ -243,9 +429,10 @@ window.teamUI = (() => {
           panel.insertAdjacentHTML("beforeend",'<form class="team-form"><label>'+(resolve?"Resolusi konflik":"Keputusan saya")+
             '<select name="vote"><option value="include">Sertakan</option><option value="exclude">Keluarkan</option>'+
             (stage==="full"?'<option value="unavailable">Laporan tidak diperoleh</option>':'')+'</select></label><label>Alasan<textarea name="reason" rows="2" maxlength="2500" '+(resolve?'required':'')+'></textarea></label>'+
-            '<button type="submit" class="btn primary">'+(resolve?"Simpan resolusi":"Kirim keputusan final")+'</button></form>');
+            '<button type="submit" class="btn primary">'+(resolve?"Simpan resolusi":"Kirim keputusan saya")+'</button></form>');
           formHandler(panel.querySelector("form"),panel,async data=>{
             await request(resolve?"resolve":"vote",{...context,...data});
+            if(!resolve)mine[context.stage].add(context.paper);
             if(project){
               const response=await fetch("/api/project/"+encodeURIComponent(projectId),{cache:"no-store"});
               if(response.ok){
@@ -260,7 +447,9 @@ window.teamUI = (() => {
       }catch(e){if(seq===rid)error(panel,e.message);}
     }
     article.onchange=load;
-    search.oninput=queue.onchange=updateQueue;
+    previousButton.onclick=()=>{article.selectedIndex--;load();};
+    nextButton.onclick=()=>{article.selectedIndex++;load();};
+    search.oninput=queue.onchange=order.onchange=updateQueue;
     for(const button of body.querySelectorAll("[data-stage]")) button.onclick=()=>{stage=button.dataset.stage;updateQueue();};
     await updateQueue();
   }

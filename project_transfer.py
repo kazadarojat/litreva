@@ -63,6 +63,8 @@ def _snapshot(value, new_project):
             project[key]=value[key]
     if isinstance(project["outline"],list) and any(not isinstance(item,str) for item in project["outline"]):
         raise ValueError("Kerangka harus berisi teks.")
+    aliases={"id":"Indonesia","id-id":"Indonesia","en":"English","en-us":"English","en-gb":"English"}
+    project["language"]=aliases.get(project["language"].strip().lower(),project["language"])
     if project["language"] not in ("Indonesia","English"):
         raise ValueError("Bahasa proyek harus Indonesia atau English.")
     if any(not isinstance(column,str) for column in project["columns"]):

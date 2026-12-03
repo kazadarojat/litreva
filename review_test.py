@@ -9,9 +9,309 @@ import intelligence
 import research_exports
 import project_transfer
 from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import os
+import semantic
+import library_connectors
+import plagcheck
 
 
 class ReviewTests(unittest.TestCase):
+    def test_meta_matches_inverse_variance_reference(self):
+        rows=[{"label":"A","effect":1,"se":1},{"label":"B","effect":3,"se":2}]
+        fixed=review_tools.meta(rows,"fixed","MD")["summary"]
+        self.assertAlmostEqual(fixed["effect"],1.4)
+        self.assertAlmostEqual(fixed["se"],(1/1.25)**0.5)
+        random=review_tools.meta(rows,"random","MD")["summary"]
+        self.assertAlmostEqual(random["effect"],1.4)
+        self.assertAlmostEqual(random["tau2"],0)
+
+    def test_backup_import_normalizes_legacy_language(self):
+        import project_transfer
+        from server import new_project
+        for code,expected in (("en","English"),("id","Indonesia")):
+            project=new_project("Example",language=code)
+            project["papers"]=[{"id":"p1","title":"Example","pages":["text"]}]
+            data,_=project_transfer.export(project,[("p1",b"%PDF-1.4\nexample")],"json")
+            restored,pdfs=project_transfer.read(data,"json","backup.json",new_project)
+            self.assertEqual(restored["language"],expected)
+            self.assertEqual(pdfs[0][1],b"%PDF-1.4\nexample")
+
+    def test_europe_pmc_retries_timed_out_cursor(self):
+        def reply(_, params):
+            self.assertEqual(params["cursorMark"], "page-2")
+            if fetch.call_count == 1:
+                raise TimeoutError()
+            return {"hitCount":1,"resultList":{"result":[{"title":"Study","source":"MED","id":"1"}]}}
+
+        with patch.object(discovery, "get", side_effect=reply) as fetch:
+            papers, cursor, total = discovery.europe("query", None, None, 1, cursor="page-2")
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual((papers[0]["title"], cursor, total), ("Study", None, 1))
+
+    def test_plagcheck_passes_text_to_worker_without_a_socket(self):
+        payload={"overall_score":0.25,"corpus_size":20,"flagged_paragraphs":1,"total_paragraphs":4,
+                 "matches":[{"query_text":"kutipan","source_title":"Artikel","preview_html":"<script>wrong</script>"}]}
+        with TemporaryDirectory() as directory, patch.dict(os.environ,{"LITREVA_PLAGCHECK_ROOT":directory,
+                "LITREVA_AI_KEY":"test-secret"}), patch.object(plagcheck.subprocess,"Popen") as spawn:
+            root=Path(directory)
+            for name in ("core","corpus",".windows-deps"):
+                (root/name).mkdir()
+            (root/"core"/"engine.py").touch()
+            spawn.return_value.communicate.return_value=(json.dumps(payload).encode(),None)
+            result=plagcheck.check("Contoh naskah UTF-8")
+        args=spawn.call_args.args[0]
+        self.assertTrue(args[1].endswith("plagcheck_worker.py"))
+        self.assertNotIn("LITREVA_AI_KEY",spawn.call_args.kwargs["env"])
+        self.assertEqual(json.loads(spawn.return_value.communicate.call_args.args[0])["text"],"Contoh naskah UTF-8")
+        self.assertEqual(result["score"],0.25)
+        self.assertEqual(result["matches"][0]["source_title"],"Artikel")
+        self.assertNotIn("preview_html",result["matches"][0])
+    def test_wos_uses_only_core_collection_citation_count(self):
+        hit={"uid":"WOS:123","title":"Indexed document","source":{"publishYear":2024},
+             "citations":[{"db":"OTHER","count":90},{"db":"WOS","count":7}]}
+        with patch.object(discovery,"get",return_value={"hits":[hit]}) as request:
+            result=discovery.search("writing",["Web of Science"],2020,2025,wos_key="test")
+        self.assertEqual(result["items"][0]["citation_sources"]["Web of Science"]["count"],7)
+        self.assertEqual(request.call_args.args[1]["q"],"(TI=(writing)) AND PY=(2020-2025)")
+        self.assertEqual(request.call_args.args[2],{"X-ApiKey":"test"})
+
+    def test_pdf_retrieval_tries_pmc_when_europe_pmc_has_no_match(self):
+        paper=library._paper("Artikel",doi="10.1234/target")
+        parsed={**paper,"pages":["Isi artikel"]}
+        raw=b"%PDF-1.4\nfixture"
+        with (patch.object(library.urllib.request,"urlopen",return_value=BytesIO(b'{"resultList":{"result":[]}}')),
+              patch.object(library,"pmc_open_pdf",return_value=("https://ftp.ncbi.nlm.nih.gov/pub/pmc/test.pdf",raw)) as fallback,
+              patch.object(library,"ingest",return_value=[parsed])):
+            status,document,data=library.retrieve_open_pdf(paper)
+        fallback.assert_called_once_with(paper["doi"],"")
+        self.assertEqual((status["status"],status["provider"]),("retrieved","PubMed Central"))
+        self.assertEqual(status["attempts"],[{"provider":"Europe PMC","result":"not_found"}])
+        self.assertEqual((document,data),(parsed,raw))
+        self.assertFalse(library._open_pdf_url("https://127.0.0.1/test.pdf"))
+        self.assertFalse(library._open_pdf_url("https://real.mtak.hu.example.org/test.pdf"))
+        self.assertFalse(library._open_pdf_url("https://real.mtak.hu:8080/test.pdf"))
+
+    def test_pdf_retrieval_accepts_exact_pmid_and_rejects_unverified_index_pdf(self):
+        paper=library._paper("Artikel",url="https://pubmed.ncbi.nlm.nih.gov/12345678/")
+        record={"resultList":{"result":[{"pmid":"12345678","doi":"10.1234/target",
+                                         "pmcid":"PMC123456","isOpenAccess":"Y"}]}}
+        parsed={**paper,"doi":"10.1234/target","pages":["Isi artikel"]}
+        with (patch.object(library.urllib.request,"urlopen",return_value=BytesIO(json.dumps(record).encode())) as lookup,
+              patch.object(library,"_open_pdf_bytes",return_value=b"%PDF-1.4"),
+              patch.object(library,"ingest",return_value=[parsed])):
+            status,_,_=library.retrieve_open_pdf(paper)
+        self.assertEqual(status["status"],"retrieved")
+        self.assertIn("12345678",lookup.call_args.args[0])
+        paper.update(doi="10.1234/target",pdf_url="https://real.mtak.hu/fixture.pdf")
+        with (patch.object(library.urllib.request,"urlopen",return_value=BytesIO(b'{"resultList":{"result":[]}}')),
+              patch.object(library,"_open_pdf_bytes",return_value=b"%PDF-1.4"),
+              patch.object(library,"ingest",return_value=[{**parsed,"doi":"10.1234/other"}]),
+              patch.object(library,"pmc_open_pdf",return_value=(None,None))):
+            status,document,data=library.retrieve_open_pdf(paper)
+        self.assertEqual(status["status"],"needs_access")
+        self.assertIsNone(document)
+        self.assertIsNone(data)
+
+    def test_publication_year_filter_uses_fixed_inclusive_bounds(self):
+        years=generation.publication_year_range({"from":2022,"to":2026})
+        methods={"publicationYears":years,"generation":{"kind":"systematic"}}
+        for value,verdict in [("2021","fails"),("2022","meets"),("2026","meets"),("2027","fails"),("","unclear")]:
+            self.assertEqual(generation.publication_year_check(methods,{"year":value})["verdict"],verdict)
+        with self.assertRaises(ValueError):
+            generation.publication_year_range({"from":2026,"to":2022})
+        self.assertIsNone(generation.publication_year_check({},{"year":"2021"}))
+        outside=library._paper("Outside",year="2021")
+        unknown=library._paper("Unknown")
+        decisions={paper["id"]:{"abstract":{"vote":"include"},"full":{"vote":"include"}}
+                   for paper in (outside,unknown)}
+        counts=generation.writing_corpus({"methods":methods,"papers":[outside]},decisions,allow_empty=True)
+        self.assertEqual(counts["excluded"],1)
+        with self.assertRaisesRegex(ValueError,"Konfirmasikan studi"):
+            generation.writing_corpus({"methods":methods,"papers":[unknown]},decisions,allow_empty=True)
+
+    def test_screening_batch_validates_quotes_within_each_of_25_records(self):
+        papers=[library._paper(f"Paper {i}",abstract=f"The population only included adults in record {i}.")
+                for i in range(25)]
+        quote=papers[0]["abstract"]
+        def record(index):
+            return {"id":index,"items":[{"criterion_id":0,"verdict":"fails","reason":"Adults only",
+                                        "passage_id":1,"quote":quote}]}
+        with patch.object(intelligence,"_ask",return_value={"records":[record(i) for i in range(24)]}) as model:
+            results=intelligence.assess_abstract_batch(papers,["Includes children"])
+        self.assertEqual(len(model.call_args.args[1]["records"]),25)
+        self.assertEqual(len(results),24)
+        self.assertEqual(results[0]["items"][0]["verdict"],"fails")
+        self.assertEqual(results[1]["items"][0]["verdict"],"unclear")
+        self.assertNotIn(papers[-1]["id"],[row["paper_id"] for row in results])
+
+    def test_search_fills_only_missing_abstracts_for_exact_dois(self):
+        missing=library._paper("Rekaman awal",doi="10.1234/missing")
+        complete=library._paper("Rekaman lengkap",doi="10.1234/complete",abstract="Abstrak penerbit.")
+        unmatched=library._paper("Belum tersedia",doi="10.1234/unmatched")
+        records={"resultList":{"result":[
+            {"doi":"10.1234/MISSING","abstractText":"<p>Teks dari Europe PMC.</p>"},
+            {"doi":"10.1234/other","abstractText":"Abstrak dari DOI lain."},
+            {"doi":"10.1234/complete","abstractText":"Abstrak duplikat."},
+        ]}}
+        with (patch.object(library,"search",return_value=[missing,complete,unmatched]),
+              patch.object(discovery,"get",return_value=records) as request):
+            result=discovery.search("review",["Crossref"],enrich_abstracts=True)
+        self.assertEqual(result["counts"],{"Crossref":3})
+        self.assertEqual(result["items"][0]["abstract"],"Teks dari Europe PMC.")
+        self.assertEqual(result["items"][0]["abstract_source"],"Europe PMC")
+        self.assertEqual(result["items"][1]["abstract"],"Abstrak penerbit.")
+        self.assertFalse(result["items"][2]["abstract"])
+        self.assertNotIn("complete",request.call_args.args[1]["query"])
+
+    def test_structured_crossref_keeps_relevance_with_cursor(self):
+        from urllib.parse import parse_qs
+
+        item={"title":["Risk prediction"],"DOI":"10.1234/diabetes",
+              "resource":{"primary":{"URL":"https://journals.example/risk-prediction"}}}
+        with patch.object(library,"_crossref",return_value={"items":[item],"total-results":1}) as request:
+            result=discovery.search("diabetes",["Crossref"],2025,2025,fields={"title":"risk prediction"},
+                                    cursor="*",style="structured")
+        params=parse_qs(request.call_args.args[0][1:])
+        self.assertEqual(params["query"],["diabetes"])
+        self.assertEqual(params["query.bibliographic"],["risk prediction"])
+        self.assertEqual(params["filter"],["from-pub-date:2025-01-01,until-pub-date:2025-12-31"])
+        self.assertEqual((params["cursor"],params["sort"],params["order"]),(["*"],["score"],["desc"]))
+        self.assertIn("resource",params["select"][0].split(","))
+        self.assertEqual(result["items"][0]["article_url"],"https://journals.example/risk-prediction")
+        self.assertEqual(result["totals"],{"Crossref":1})
+        self.assertFalse(result["more"])
+
+    def test_library_connector_does_not_forward_provider_next_url(self):
+        class Response(BytesIO):
+            headers={"Link":'<https://external.invalid/?marker=document-50>; rel="next"'}
+
+        payload=[{"id":"m1","title":"Mendeley record","identifiers":{"doi":"10.1234/demo"}}]
+        with patch.object(library_connectors,"urlopen",side_effect=lambda *args,**kwargs:
+                Response(json.dumps(payload).encode())) as remote:
+            first=library_connectors.fetch("Mendeley","token")
+            second=library_connectors.fetch("Mendeley","token",cursor=first["next"])
+        self.assertEqual(first["items"][0]["doi"],"10.1234/demo")
+        self.assertEqual(second["next"],"")
+        self.assertEqual(remote.call_args.args[0].host,"api.mendeley.com")
+        self.assertNotIn("token",remote.call_args.args[0].full_url)
+
+    def test_zotero_import_maps_metadata_and_versions_request(self):
+        class Response(BytesIO):
+            headers={"Total-Results":"80"}
+
+        rows=[{"key":"ABC123","data":{"title":"Zotero record","date":"March 2023","DOI":"10.1234/zotero",
+               "creators":[{"creatorType":"author","firstName":"Ana","lastName":"Liu"}],
+               "tags":[{"tag":"methods"}]}},{"data":{"title":"PDF","itemType":"attachment"}}]
+        with patch.object(library_connectors,"urlopen",return_value=Response(json.dumps(rows).encode())) as remote:
+            page=library_connectors.fetch("Zotero","test","42","50")
+        self.assertEqual(page["next"],"52")
+        self.assertEqual(len(page["items"]),1)
+        paper=page["items"][0]
+        self.assertEqual((paper["authors"],str(paper["year"]),paper["tags"]),("Ana Liu","2023",["methods"]))
+        self.assertEqual(remote.call_args.args[0].get_header("Zotero-api-version"),"3")
+
+    def test_semantic_index_ranks_and_invalidates_changed_metadata(self):
+        papers=[{"id":"a","title":"Writing support","abstract":"Feedback"},
+                {"id":"b","title":"Marine ecology","abstract":"Reef survey"}]
+
+        def provider(path, body, **kwargs):
+            self.assertEqual(path,"/embeddings")
+            return {"data":[{"index":i,"embedding":[3,0] if "Writing" in value else [0,3]}
+                            for i,value in reversed(list(enumerate(body["input"])))]}
+
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {
+                "LITREVA_AI_URL":"https://models.example.test/v1","LITREVA_EMBED_MODEL":"embedding-test"
+        }), patch.object(intelligence,"_provider_json",side_effect=provider) as request:
+            cache=Path(directory)/"index.sqlite"
+            self.assertEqual(semantic.work(cache,"project",papers,"status"),{"indexed":0,"total":2})
+            request.assert_not_called()
+            self.assertEqual(semantic.work(cache,"project",papers,"index")["indexed"],2)
+            matches=semantic.work(cache,"project",papers,"query","Writing research")["items"]
+            self.assertEqual([item["paper_id"] for item in matches],["a","b"])
+            papers[0]["abstract"]="New abstract"
+            self.assertEqual(semantic.work(cache,"project",papers,"status")["indexed"],1)
+            self.assertEqual(semantic.work(cache,"other",papers,"status")["indexed"],0)
+
+    def test_cross_paper_answer_rejects_unknown_citations(self):
+        papers=[{"id":"a","title":"Study A","abstract":"The study measured writing outcomes in 30 participants."},
+                {"id":"b","title":"Study B","abstract":"The study measured writing outcomes in 50 participants."}]
+        proposed={"answers":[{"text":"Both examined writing outcomes.","evidence_ids":[1,2]},
+                            {"text":"Untraceable claim.","evidence_ids":[999]}]}
+        with patch.object(intelligence,"_ask",return_value=proposed) as ask:
+            result=intelligence.answer_papers(papers,"Compare writing outcomes",["What did they measure?"],True)
+        self.assertEqual([item["text"] for item in result["answers"]],["Both examined writing outcomes."])
+        self.assertEqual({item["paper_id"] for item in result["evidence"]},{"a","b"})
+        self.assertEqual(ask.call_args.args[1]["previous_questions"],["What did they measure?"])
+
+    def test_screening_requires_verbatim_evidence(self):
+        quote="Participants were adults and received group feedback."
+        paper={"title":"Feedback trial","abstract":quote}
+        proposed={"items":[{"criterion_id":0,"passage_id":1,"verdict":"meets","quote":quote,"reason":"Adults were enrolled."},
+                           {"criterion_id":1,"passage_id":1,"verdict":"fails","quote":"Participants were minors.","reason":"Incorrect quote."}]}
+        with patch.object(intelligence,"_ask",return_value=proposed):
+            result=intelligence.assess_screening(paper,["Adults only","Randomized design"],"abstract")
+        self.assertEqual(result[0]["verdict"],"meets")
+        self.assertEqual(result[1]["verdict"],"unclear")
+        self.assertTrue(all(item["verdict"]=="unclear"
+                            for item in intelligence.assess_screening(paper,["Adults only"],"full")))
+
+    def test_styled_word_preserves_citation_identity(self):
+        from docx import Document
+        from server import new_project
+        project=new_project("Naskah")
+        paper={"id":"p-1","title":"A verified article","authors":"Example, Alice","year":"2025",
+               "journal":"Journal Example","volume":"10","issue":"2","pagination":"12–16","doi":"10.1234/example"}
+        project.update(papers=[paper],draft="Satu temuan [@p-1].")
+        for style, citation, reference in (("apa","(Example, 2025)","Example, A. (2025)."),
+                                          ("vancouver","[1]","1. Example A.")):
+            doc=Document(BytesIO(library._word(project|{"citation_style":style})))
+            text="\n".join(line.text for line in doc.paragraphs)
+            self.assertIn(citation,text)
+            self.assertIn(reference,text)
+            self.assertNotIn("[@p-1]",text)
+        generated="Satu temuan [1].\n\nDaftar pustaka\n[1] Example, Alice (2025). A verified article. https://doi.org/10.1234/example"
+        doc=Document(BytesIO(library._word(project|{"draft":generated,"citation_style":"apa"})))
+        self.assertIn("Satu temuan (Example, 2025).",[line.text for line in doc.paragraphs])
+
+    def test_table_quote_and_related_meta_results_are_verifiable(self):
+        block="Table 2\nGroup       Effect      Standard error\nControl      0.48           0.12"
+        paper={"id":"trial","title":"Trial","pages":["Table 2   Effects"],"table_blocks":{"1":[block]}}
+        result={"status":"found","passage_id":0,"value":"0.48","quote":"Control      0.48           0.12"}
+        with patch.object(intelligence,"_ask",return_value=result):
+            cell=intelligence.extract(paper,{"name":"Effect","question":"Effect in Table 2","type":"number"},True)
+        self.assertEqual(cell["status"],"found")
+        self.assertEqual(intelligence._valid_cells({"papers":[paper],"cells":[cell]})[1][0]["quote"],result["quote"])
+
+    def test_team_matrix_hides_first_value_and_reconciles_after_two(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import server
+        from team import Team
+        with TemporaryDirectory() as temp:
+            directory=Path(temp)
+            team=Team(directory)
+            with patch.object(server,"DATA",directory),patch.object(server,"TEAM",team):
+                project=server.new_project("Ekstraksi ganda")
+                project["papers"]=[{"id":"a","title":"Studi","abstract":"The effect was 1 in group A and 2 in group B."}]
+                server.insert(project)
+                owner,first_cookie=team.dispatch("enable",{"login":"first","name":"First","password":"test-password","confirm":True},"")
+                second,second_cookie=team.dispatch("register",{"login":"second","name":"Second","password":"test-password"},"")
+                pid=project["id"]
+                team.dispatch("member",{"id":pid,"login":"second","role":"reviewer"},first_cookie)
+                scope={"id":pid,"paper":"a","column":project["columns"][0]}
+                quote=project["papers"][0]["abstract"]
+                team.dispatch("matrix-vote",scope|{"value":"1","quote":quote},first_cookie)
+                visible,_=team.dispatch("matrix-ballot",scope,second_cookie)
+                self.assertEqual((visible["count"],visible["votes"]),(1,[]))
+                team.dispatch("matrix-vote",scope|{"value":"2","quote":quote},second_cookie)
+                team.dispatch("matrix-resolve",scope|{"reviewer":second["user"]["id"],"reason":"Kelompok B adalah target.","rev":1},first_cookie)
+                with server.db() as conn:
+                    state=json.loads(conn.execute("SELECT content FROM projects WHERE id=?",(pid,)).fetchone()[0])
+                self.assertEqual(state["cells"][0]["value"],"2")
+                self.assertEqual(len(state["cells"][0]["review"]["votes"]),2)
+
     def test_orcid_record_maps_requested_public_fields(self):
         import orcid_login
         ident="0009-0002-6792-3718"
@@ -36,6 +336,57 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(result["countries"],["ID"])
         self.assertEqual(result["employment"][0]["organization"],"Universitas uji")
         self.assertEqual(result["works"][0]["title"],"Artikel uji")
+
+    def test_no_ref_revision_copies_pdf_without_copying_screening(self):
+        from http.client import HTTPConnection
+        import tempfile
+        import threading
+        import server
+        from team import Team
+
+        proposal={"question":"Pertanyaan revisi?", "rationale":"Perlu perluasan pencarian.",
+                  "query":"alpha AND beta", "criteria":["Studi primer"],
+                  "exclusion":"Editorial", "framework":{"type":"PEO","outcome":"Luaran"}}
+        pdf=b"%PDF-1.4\nfixture"
+        with tempfile.TemporaryDirectory() as temp, server.ThreadingHTTPServer(("127.0.0.1",0),server.Handler) as http:
+            data=Path(temp)
+            with (patch.object(server,"DATA",data),patch.object(server,"TEAM",Team(data)),
+                  patch.object(intelligence,"_ask",return_value=proposal)):
+                worker=threading.Thread(target=http.serve_forever,daemon=True)
+                worker.start()
+                conn=HTTPConnection("127.0.0.1",http.server_port,timeout=5)
+                def request(method,path,body=None):
+                    conn.request(method,path,json.dumps(body) if body else None,{"Content-Type":"application/json"})
+                    response=conn.getresponse()
+                    return response,response.read()
+                try:
+                    project=server.new_project("Review awal")
+                    project["papers"]=[library._paper("Studi",abstract="Abstrak",pages=["Isi teks lengkap."])]
+                    paper_id=project["papers"][0]["id"]
+                    screen={json.dumps([paper_id,"abstract"],separators=(",",":")):{"resolution":{"vote":"exclude"}}}
+                    project["methods"]={"screen":screen}
+                    server.insert(project,pdfs=[(paper_id,pdf)])
+                    payload={"id":project["id"],"rev":project["rev"]}
+                    self.assertEqual(request("POST","/api/no-ref/suggest",payload)[0].status,422)
+                    response,body=request("POST","/api/no-ref/suggest",payload|{"consent":True})
+                    self.assertEqual(response.status,200,body)
+                    response,body=request("POST","/api/no-ref/revise",payload|{"proposal":json.loads(body)})
+                    self.assertEqual(response.status,201,body)
+                    revision=json.loads(body)
+                    self.assertNotIn("screen",revision["methods"])
+                    self.assertIn("Editorial",revision["methods"]["agentic"]["criteria"][-1])
+                    self.assertEqual(revision["methods"]["protocolRevision"]["source"],project["id"])
+                    path="/api/project/"+revision["id"]+"/pdf/"+paper_id
+                    response,body=request("HEAD",path)
+                    self.assertEqual(response.getheader("X-Frame-Options"),"SAMEORIGIN")
+                    self.assertEqual(body,b"")
+                    self.assertEqual(request("GET",path)[1],pdf)
+                    _,body=request("GET","/api/project/"+project["id"])
+                    self.assertEqual(json.loads(body)["methods"]["screen"],screen)
+                finally:
+                    conn.close()
+                    http.shutdown()
+                    worker.join(timeout=5)
 
     def test_orcid_callback_links_existing_project_owner_and_rejects_replay(self):
         from http.client import HTTPConnection
@@ -157,6 +508,14 @@ class ReviewTests(unittest.TestCase):
         with patch.object(generation.intelligence,"_ask",return_value={"text":"Teks baru [2]"}):
             with self.assertRaises(ValueError):
                 research_exports.revise_excerpt("Teks lama [1]","polish","Indonesia")
+
+    def test_revision_accepts_project_language_codes(self):
+        for code, expected in (("en", "English"), ("id", "Indonesia")):
+            with self.subTest(code=code), patch.object(generation.intelligence, "_ask",
+                    return_value={"text":"Revised passage [1]"}) as ask:
+                self.assertEqual(research_exports.revise_excerpt("Original passage [1]", "polish", code),
+                                 "Revised passage [1]")
+                self.assertEqual(ask.call_args.args[1]["language"], expected)
 
     def test_one_prompt_creates_grounded_draft(self):
         task=generation.plan({"prompt":"Buat review naratif tentang pembelajaran bahasa","sources":["Crossref"]})

@@ -43,21 +43,7 @@ function renderAiAppraisal() {
       $("#appraisal-chart-svg").onclick=()=>reviewDownload("litreva-risiko-bias.svg",chart(),"image/svg+xml");
     }
   }
-  form.onsubmit=event=>{
-    event.preventDefault();
-    run(async()=>{
-      const data=new FormData(form), input=Object.fromEntries(data);
-      const selected=data.getAll("paper");
-      if(!input.outcome.trim()) throw Error("Tentukan luaran atau pertanyaan penilaian.");
-      form.elements.consent.checked=false;
-      const output=$("#appraisal-ai-output");
-      output.innerHTML='<p role="status"></p>';
-      const progress=output.firstElementChild;
-      for(const [i,id] of selected.entries()){
-        const paper=papers.find(x=>x.id===id);
-        progress.textContent="Menilai "+(i+1)+" / "+selected.length+" artikel";
-        try{
-          const result=await json("/api/appraisal",payload({paper_id:id,framework:input.framework,outcome:input.outcome,consent:input.consent==="on"}));
+  function showProposal(output,paper,input,result){
           output.insertAdjacentHTML("beforeend",'<form class="panel stack"><h2>'+esc(paper.title)+'</h2><p>'+esc(result.model)+' · '+result.pages_examined+' dari '+result.pages_total+' halaman dibaca</p>'
         +'<label>Versi instrumen yang kamu pakai<input name="version" required maxlength="120"></label>'
         +result.items.map((x,i)=>'<fieldset><legend>'+esc(x.domain)+'</legend><label>Keputusan reviewer<select name="verdict-'+i+'">'
@@ -77,12 +63,35 @@ function renderAiAppraisal() {
           p.methods.aiAppraisal.push({paper_id:paper.id,title:paper.title,framework:input.framework,outcome:input.outcome,
             version:fields.get("version").trim(),items,model:result.model,at:new Date().toISOString()});
           p.claims.filter(x=>x.paper_id===paper.id).forEach(x=>x.stale=true);
+          if(p.methods.agentic?.appraisal)delete p.methods.agentic.appraisal[paper.id];
           await save();
           review.remove();
           showHistory();
           notify("Penilaian disimpan.");
         },e.submitter);
       };
+  }
+  const savedProposals=$("#appraisal-ai-output");
+  for(const paper of papers){
+    const proposal=p.methods.agentic?.appraisal?.[paper.id];
+    if(proposal)showProposal(savedProposals,paper,proposal.input,proposal.result);
+  }
+  form.onsubmit=event=>{
+    event.preventDefault();
+    run(async()=>{
+      const data=new FormData(form), input=Object.fromEntries(data);
+      const selected=data.getAll("paper");
+      if(!input.outcome.trim()) throw Error("Tentukan luaran atau pertanyaan penilaian.");
+      form.elements.consent.checked=false;
+      const output=$("#appraisal-ai-output");
+      output.innerHTML='<p role="status"></p>';
+      const progress=output.firstElementChild;
+      for(const [i,id] of selected.entries()){
+        const paper=papers.find(x=>x.id===id);
+        progress.textContent="Menilai "+(i+1)+" / "+selected.length+" artikel";
+        try{
+          const result=await json("/api/appraisal",payload({paper_id:id,framework:input.framework,outcome:input.outcome,consent:input.consent==="on"}));
+          showProposal(output,paper,input,result);
         }catch(error){output.insertAdjacentHTML("beforeend",'<p class="notice">'+esc(paper.title+" · "+error.message)+'</p>');}
       }
       progress.textContent="Pemrosesan selesai. Tinjau dan sahkan setiap artikel secara terpisah.";
