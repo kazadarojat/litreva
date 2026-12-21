@@ -1,10 +1,10 @@
+#Requires -Version 7.0
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 
 $endpoint = 'https://127.0.0.1:8766'
-$runtime = 'C:\Program Files\WindowsApps\OpenAI.CodexPrimaryRuntime.v26-1123-915-0_26.1123.915.0_x64__3k8sg7r9htsxt\dependencies\python\python.exe'
-if (Test-Path '.venv\Scripts\python.exe') { $runtime = (Resolve-Path '.venv\Scripts\python.exe').Path }
-elseif (!(Test-Path -LiteralPath $runtime)) { $runtime = 'python' }
+if (!(Test-Path '.venv\Scripts\python.exe')) { throw 'Jalankan "Mulai Litreva.cmd" sekali untuk menyiapkan .venv, lalu ulangi.' }
+$runtime = (Resolve-Path '.venv\Scripts\python.exe').Path
 
 $certDirectory = Join-Path $env:LOCALAPPDATA 'Litreva\orcid-tls'
 $certPath = Join-Path $certDirectory 'loopback.pem'

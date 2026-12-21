@@ -1,6 +1,7 @@
 """Evidence-checked appraisal proposals and inverse-variance synthesis."""
 import math
 import intelligence
+import meta_extra
 
 DOMAINS = {
     "ROBINS-I": ["Perancu", "Seleksi peserta", "Klasifikasi intervensi", "Penyimpangan intervensi",
@@ -90,4 +91,6 @@ def meta(studies, model, measure):
     groups = {group:_pool([r for r in rows if r["group"]==group],model)
               for group in dict.fromkeys(r["group"] for r in rows) if group}
     cumulative = [dict(label=f"{i+1}. {r['label']}",**_pool(rows[:i+1],model)) for i,r in enumerate(rows)]
-    return dict(rows=rows,summary=summary,sensitivity=sensitivity,groups=groups,cumulative=cumulative,model=model,measure=measure)
+    extra = meta_extra.diagnostics(rows, summary["tau2"]) if model == "random" else {"egger": meta_extra.egger(rows)}
+    return dict(rows=rows,summary=summary,sensitivity=sensitivity,groups=groups,cumulative=cumulative,model=model,measure=measure,
+                extra=extra)

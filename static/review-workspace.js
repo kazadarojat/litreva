@@ -220,8 +220,8 @@ function agenticPanel(editable){
     +(Object.keys(job.retrieval||{}).length?'<details><summary>Riwayat upaya memperoleh teks lengkap</summary><ul>'
       +evidencePapers().filter(paper=>Object.hasOwn(job.retrieval,paper.id)).map(paper=>{
         const row=job.retrieval[paper.id];
-        const status={retrieved:"Diperoleh",needs_access:"Perlu akses",retry:"Perlu dicoba ulang"}[row.status]||row.status;
-        const url=typeof row.url==="string"&&/^https:\/\/(www\.ebi\.ac\.uk|europepmc\.org|ftp\.ncbi\.nlm\.nih\.gov)\//.test(row.url)?row.url:"";
+        const status={retrieved:"Diperoleh",needs_access:"Perlu akses",retry:"Perlu dicoba ulang",blocked_by_source:"Diblokir sumber"}[row.status]||row.status;
+        const url=typeof row.url==="string"&&/^https:\/\/[^/?#]+\//.test(row.url)?row.url:"";
         return '<li>'+esc(paper.title+" · "+status+" · "+row.detail+" · "+row.at)
           +(url?' <a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">Buka sumber</a>':"")+'</li>';
       }).join("")+'</ul></details>':"")
@@ -595,7 +595,7 @@ function registrationForm(editable, initial) {
 }
 function openNoRefReview(){
   const project=p;
-  modal("Tinjau protokol · NO REF",'<div class="stack"><p>AI memakai pertanyaan, protokol, dan jumlah hasil seleksi. '
+  modal("Tinjau protokol · NO REF",'<div class="stack"><p>AI memakai pertanyaan, protokol, riwayat pencarian, dan alasan seleksi yang tersimpan. '
     +'Pertimbangkan pemulihan PDF dan perbaikan kueri sebelum mengubah kriteria.</p>'
     +'<button type="button" class="primary" id="no-ref-suggest">Kirim ringkasan ke AI dan buat usulan</button>'
     +'<div id="no-ref-proposal" aria-live="polite"></div></div>');
@@ -612,6 +612,9 @@ function openNoRefReview(){
       +input("Inklusi · satu syarat per baris","no-ref-criteria",proposal.criteria.join("\n"),true)
       +input("Eksklusi","no-ref-exclusion",proposal.exclusion,true)
       +input("Kueri Boolean untuk Litreva Search","no-ref-query",proposal.query,true)
+      +'<fieldset><legend>Basis data untuk pencarian revisi</legend><div class="grid">'
+      +sourceOptions.map(source=>'<label class="checkline"><input type="checkbox" name="source" value="'+esc(source)+'" '
+        +(proposal.sources.includes(source)?"checked":"")+'>'+esc(source)+'</label>').join("")+'</div></fieldset>'
       +'<button type="submit" class="primary">Setujui dan buat proyek revisi</button></form>';
     const form=container.querySelector("form"), fields=$("#no-ref-framework"), values={...proposal.framework};
     const draw=()=>{
@@ -629,6 +632,8 @@ function openNoRefReview(){
         const revision=Object.fromEntries(["question","rationale","exclusion","query"].map(key=>[key,$("#no-ref-"+key).value]));
         revision.framework={...values,type:form.elements.framework.value};
         revision.criteria=$("#no-ref-criteria").value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+        revision.sources=new FormData(form).getAll("source");
+        if(!revision.sources.length)throw Error("Pilih setidaknya satu basis data untuk pencarian revisi.");
         p=await json("/api/no-ref/revise",payload({proposal:revision}));
         catalog.projects.unshift({...p,count:p.papers.length});
         localStorage.setItem("litrevaProject",p.id);
@@ -666,7 +671,7 @@ function renderOverview() {
       +(flow.reportsMissing?flow.reportsMissing+' laporan belum diperoleh dan kelayakannya belum diketahui.':'Seleksi pada korpus ini sudah selesai.')
       +'</p><div class="actions">'+btn("Buka Seleksi studi","go:screening")+btn("Buka Pustaka","go:library")
       +(editable?btn("Tinjau protokol dengan AI","no-ref","primary"):"")+'</div></section>':"")
-    +agenticPanel(editable)+frameworkForm(editable)+registrationForm(editable,linked)
+    +pipelinePanel(editable)+agenticPanel(editable)+frameworkForm(editable)+registrationForm(editable,linked)
     +'<div class="review-split"><section class="panel review-cards stack"><h2>Milestone proyek</h2>'
     +[['Pertanyaan riset',!!p.question,'settings'],['Pustaka berisi sumber',papers.length>0,'go:library'],['Matriks berisi bukti',p.cells.some(x=>!!x.quote),'go:matrix'],
       ['Sintesis tematik',!!p.methods.analysis?.themes?.length,'go:synthesis'],['Manuskrip tersimpan',!!p.draft.trim(),'go:draft']]
@@ -677,6 +682,7 @@ function renderOverview() {
     +stages.map(([label])=>'<th>'+esc(label)+'</th>').join("")+'</tr></thead><tbody>'+papers.map(x=>'<tr><th scope="row">'+esc(x.title)+'</th>'
     +stages.map(([,route,check])=>'<td>'+btn(check(x)?"Selesai":"Belum","go:"+route,"link")+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>'
     :'<p class="muted">Impor artikel sumber untuk melihat progres per publikasi.</p>'+btn("Impor referensi","import"))+'</section></div></div>';
+  bindPipeline();
   bindAgentic();
   bindFramework(editable);
   const registration=$("#prospero-form");

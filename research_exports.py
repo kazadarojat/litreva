@@ -19,6 +19,29 @@ ESCAPES = dict(zip("\\{}$&#_%~^", (
 )))
 
 
+# Author statements journals ask for: field, Indonesian heading, English heading.
+STATEMENTS = (
+    ("ethics","Persetujuan etik","Ethics approval"),
+    ("contributions","Kontribusi penulis","Author contributions"),
+    ("funding","Pendanaan","Funding"),
+    ("conflicts","Konflik kepentingan","Competing interests"),
+    ("data","Ketersediaan data","Data availability"),
+    ("ai_use","Penggunaan AI","Use of AI tools"),
+)
+
+
+def indonesian(state):
+    return str(state.get("language") or "").strip().lower() in {"","id","indonesia","indonesian","bahasa indonesia"}
+
+
+def statements(state):
+    """Filled author statements as (heading, lines) in the manuscript language."""
+    saved=((state.get("methods") or {}).get("manuscript") or {}).get("statements") or {}
+    return [(local if indonesian(state) else english,
+             [line.strip() for line in str(saved[key]).splitlines() if line.strip()])
+            for key,local,english in STATEMENTS if str(saved.get(key) or "").strip()]
+
+
 def sections(project):
     title = project.get("name") or "Litreva"
     draft = str(project.get("draft") or "").strip()
@@ -48,6 +71,13 @@ def sections(project):
     return title,result
 
 
+def with_statements(project, entries):
+    """Place author statements ahead of the reference list."""
+    position=next((i for i,(name,_) in enumerate(entries)
+                   if name.casefold() in {"references","daftar pustaka"}),len(entries))
+    return entries[:position]+[list(item) for item in statements(project)]+entries[position:]
+
+
 def append_manuscript_material(document, state):
     from PIL import Image
     from docx.shared import Inches
@@ -59,7 +89,7 @@ def append_manuscript_material(document, state):
         raise ValueError("Manuskrip mendukung hingga 10 figur ekspor.")
     labels=methods.get("translatedLabels") or {}
     if figures:
-        document.add_heading(str(labels.get("figures") or "Figur / Figures")[:60],1)
+        document.add_heading(str(labels.get("figures") or ("Gambar" if indonesian(state) else "Figures"))[:60],1)
     for index,item in enumerate(figures.values(),1):
         if not isinstance(item,dict) or not isinstance(item.get("png"),str) or len(item["png"])>1_000_000:
             raise ValueError("Figur ekspor tidak valid.")
@@ -74,7 +104,8 @@ def append_manuscript_material(document, state):
         except (OSError,binascii.Error,Image.DecompressionBombError) as error:
             raise ValueError("Figur PNG tidak dapat dibaca. Tambahkan kembali dari halaman analisis.") from error
         caption=str(item.get("caption") or "")[:600]
-        document.add_paragraph(f"{str(labels.get('figure') or 'Figure')[:40]} {index}. {caption}",style="Caption")
+        prefix=str(labels.get("figure") or ("Gambar" if indonesian(state) else "Figure"))[:40]
+        document.add_paragraph(f"{prefix} {index}. {caption}",style="Caption")
     if front.get("includeAppraisal") and methods.get("appraisals"):
         document.add_heading(str(labels.get("appraisal") or "Critical appraisal")[:60],1)
         table=document.add_table(rows=1,cols=4)
@@ -87,6 +118,29 @@ def append_manuscript_material(document, state):
             parts=(("title","outcome"),("instrument","version","domain"),("decision",),("source","quote","reason"))
             for cell,keys in zip(table.add_row().cells,parts):
                 cell.text="\n".join(str(item[key])[:500] for key in keys if item.get(key))
+
+
+def append_study_tables(document, state):
+    """Generated tables, for reviews that include studies (off with includeTables: false)."""
+    methods=state.get("methods") or {}
+    kind=(methods.get("generation") or {}).get("kind")
+    wanted=(methods.get("manuscript") or {}).get("includeTables")
+    if wanted is False or (wanted is not True and kind not in ("systematic","scoping","meta")):
+        return
+    import manuscript
+    prefix="Tabel" if indonesian(state) else "Table"
+    for number,(title,header,rows,note) in enumerate(manuscript.tables(state),1):
+        if not rows:
+            continue
+        document.add_heading(f"{prefix} {number}. {title}",2)
+        table=document.add_table(rows=1,cols=len(header))
+        table.style="Table Grid"
+        for cell,value in zip(table.rows[0].cells,header):
+            cell.text=manuscript._clean(value)
+        for row in rows:
+            for cell,value in zip(table.add_row().cells,row):
+                cell.text=manuscript._clean(value)
+        document.add_paragraph(note)
 
 
 def manuscript_pdf(word_bytes):
@@ -153,18 +207,34 @@ def tex(value):
     return "".join(ESCAPES.get(ch,ch) for ch in value if ch.isprintable())
 
 
-def latex(title, entries, poster=False):
+def latex_table(title, header, rows, note):
+    width=round(0.95/len(header),3)
+    column=r">{\raggedright\arraybackslash}p{"+f"{width}"+r"\linewidth}"
+    line=lambda row:" & ".join(tex(" ".join(str(value).split())) for value in row)+r" \\"
+    return "\n".join([r"\subsection*{"+tex(title)+"}",r"{\small\begin{longtable}{"+column*len(header)+"}",r"\hline",
+                      line(header),r"\hline",r"\endhead",*map(line,rows),r"\hline",r"\end{longtable}}",tex(note)])
+
+
+def latex(title, entries, poster=False, front=None, tables=()):
+    front=front or {}
     def paragraphs(lines):
         return "\n\n".join(tex(line) for line in lines)
     blocks = [r"\section*{"+tex(name)+"}\n"+paragraphs(lines) for name,lines in entries]
+    blocks += [latex_table(*table) for table in tables if table[2]]
     packages = [r"\usepackage{fontspec}",r"\setmainfont{Latin Modern Roman}"]
+    if tables:
+        packages += [r"\usepackage{longtable}",r"\usepackage{array}"]
+    author=r" \\ ".join(tex(line.strip()) for key in ("authors","affiliation")
+                        for line in str(front.get(key) or "").splitlines() if line.strip())
+    if str(front.get("keywords") or "").strip():
+        blocks.insert(1 if blocks else 0,r"\noindent\textbf{Keywords:} "+tex(" ".join(str(front["keywords"]).split())))
     if poster:
         packages += [r"\usepackage[a1paper,landscape,margin=20mm]{geometry}",r"\usepackage{multicol}",r"\setlength{\columnsep}{15mm}"]
         body = "\n".join([r"\begin{center}",r"{\Huge\bfseries "+tex(title)+"}",r"\end{center}",
                            r"\begin{multicols}{3}",r"\Large",*blocks,r"\end{multicols}"])
     else:
         packages += [r"\usepackage[a4paper,margin=25mm]{geometry}",r"\usepackage[hidelinks]{hyperref}"]
-        body = "\n".join([r"\title{"+tex(title)+"}",r"\author{}",r"\date{}",r"\maketitle",*blocks])
+        body = "\n".join([r"\title{"+tex(title)+"}",r"\author{"+author+"}",r"\date{}",r"\maketitle",*blocks])
     return "\n".join([r"% Compile using LuaLaTeX or XeLaTeX.",r"\documentclass[11pt]{article}",
                      *packages,r"\begin{document}",body,r"\end{document}",""]).encode("utf-8")
 
@@ -200,10 +270,18 @@ def slides(title, entries):
 
 def export(project, fmt, stem):
     title, entries=sections(project)
+    if fmt=="latex":
+        entries=with_statements(project,entries)
     if fmt=="pptx":
         return slides(title,entries),"application/vnd.openxmlformats-officedocument.presentationml.presentation",stem+".pptx"
     poster=fmt=="poster"
-    return latex(title,entries,poster),"application/x-tex",stem+("-poster.tex" if poster else ".tex")
+    front=(project.get("methods") or {}).get("manuscript") or {}
+    tables=()
+    kind=((project.get("methods") or {}).get("generation") or {}).get("kind")
+    if not poster and front.get("includeTables") is not False and (front.get("includeTables") is True or kind in ("systematic","scoping","meta")):
+        import manuscript
+        tables=manuscript.tables(project)
+    return latex(title,entries,poster,front,tables),"application/x-tex",stem+("-poster.tex" if poster else ".tex")
 
 
 TRANSLATION_LANGUAGES={"id":"Indonesia","en":"English","es":"Español","fr":"Français","de":"Deutsch","pt":"Português"}

@@ -18,18 +18,20 @@ function publicationLinks(item) {
 
 function wosForm(){
   modal("API Web of Science",'<form class="stack" id="wos-form"><p>'+(catalog.wos?"Kunci tersedia.":"Kunci belum tersedia.")
-    +' Kunci yang dimasukkan berlaku selama Litreva berjalan.</p><label>Kunci API Clarivate Starter<input name="key" type="password" autocomplete="off"></label>'
-    +'<div class="actions"><button class="primary" name="intent" value="set">Aktifkan API</button><button class="btn" name="intent" value="clear">Hapus kunci sesi</button></div></form>');
+    +' Kunci yang tidak disimpan hanya berlaku selama Litreva berjalan.</p><label>Kunci API Clarivate Starter<input name="key" type="password" autocomplete="off"></label>'
+    +(catalog.can_save?'<label class="checkline"><input type="checkbox" name="save" checked> Simpan di Windows (terenkripsi) dan aktifkan lagi setelah restart</label>':"")
+    +'<div class="actions"><button type="button" class="btn" data-a="wos-test">Uji koneksi</button><button class="primary" name="intent" value="set">Aktifkan API</button><button class="btn" name="intent" value="clear">Hapus kunci</button></div></form>');
   const form=$("#wos-form");
   form.onsubmit=event=>{
     event.preventDefault();
     const clear=event.submitter.value==="clear",key=form.elements.key.value.trim();
     run(async()=>{
-      const response=await json("/api/wos-config",clear?{clear:true}:{key});
+      if(!clear&&!await gateTest(form,"/api/wos-test",{key}))return;
+      const response=await json("/api/wos-config",clear?{clear:true}:{key,save:form.elements.save?.checked===true});
       catalog.wos=response.configured;
       form.reset();
       dialog.close();
-      notify(catalog.wos?"API Web of Science tersedia.":"Kunci sesi dihapus.");
+      notify(catalog.wos?"API Web of Science tersedia.":"Kunci dihapus.");
     },event.submitter);
   };
   dialog.addEventListener("close",()=>form.reset(),{once:true});
@@ -114,14 +116,15 @@ function renderDiscovery() {
     const status=await json("/api/search/credentials",{});
     modal("Kunci API basis data",'<div id="search-key-dialog" class="stack">'
       +["OpenAlex","Semantic Scholar"].map(source=>'<form class="stack" data-search-key="'+source+'"><label>API key '+source+
-        '<input name="key" type="password" maxlength="512" autocomplete="off"></label><div class="actions"><button class="btn">Simpan kunci</button>'
-        +'<button class="btn" type="button" data-clear-key>Hapus kunci sesi</button></div><p class="thin muted" role="status">'
+        '<input name="key" type="password" maxlength="512" autocomplete="off"></label>'
+        +(catalog.can_save?'<label class="checkline"><input type="checkbox" name="save" checked> Simpan di Windows (terenkripsi)</label>':"")
+        +'<div class="actions"><button class="btn">Simpan kunci</button><button class="btn" type="button" data-clear-key>Hapus kunci</button></div><p class="thin muted" role="status">'
         +(status[source]?"Kunci aktif":"Kunci belum tersedia")+'</p></form>').join("")
       +'<div class="actions">'+btn("API Scopus","scopus-settings")+btn("API Web of Science","wos-settings")+'</div></div>');
     dialog.querySelectorAll("[data-search-key]").forEach(panel=>{
       const update=(key,button)=>run(async()=>{
         const source=panel.dataset.searchKey;
-        const result=await json("/api/search/credentials",{source,key});
+        const result=await json("/api/search/credentials",{source,key,save:panel.elements.save?.checked===true});
         panel.reset();
         panel.querySelector("[role=status]").textContent=result[source]?"Kunci aktif":"Kunci belum tersedia";
       },button);

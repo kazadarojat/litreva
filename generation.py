@@ -1,6 +1,8 @@
 """Plan new research projects and build drafts from attributable evidence."""
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import datetime
 
 import discovery
@@ -169,7 +171,11 @@ def no_ref_revision(value):
             or any(not isinstance(item,str) or not 1<=len(item.strip())<=240 for item in criteria)
             or any(len(item)>200 for item in exclusions)):
         raise ValueError("Gunakan maksimal 12 aturan inklusi dan eksklusi gabungan. Tulis satu aturan per baris.")
-    return {**result,"criteria":[item.strip() for item in criteria],"framework":framework_data(value.get("framework"))}
+    sources=value.get("sources",[])
+    if not isinstance(sources,list) or any(source not in discovery.SOURCES for source in sources):
+        raise ValueError("Pilih basis data yang tersedia di Litreva Search.")
+    return {**result,"criteria":[item.strip() for item in criteria],"framework":framework_data(value.get("framework")),
+            "sources":list(dict.fromkeys(sources))}
 
 
 def no_ref_suggestion(project, counts):
@@ -181,10 +187,22 @@ def no_ref_suggestion(project, counts):
         "include known papers or target an effect. Return JSON keys question, query (portable Boolean), rationale, "
         "exclusion (one disqualifying condition per line, up to 200 characters each), "
         "criteria (mandatory inclusion conditions, up to 240 characters each). Use at most twelve combined rules. Include "
-        "framework (type PICO, PECO or PEO and corresponding fields).",
+        "framework (type PICO, PECO or PEO and corresponding fields), and sources (array of database names from "
+        "available_sources). Choose any combination of changing criteria, framework and question, adding databases, "
+        "and improving the query based on the supplied screening findings. Explain each suggested change and its evidence "
+        "in rationale. Do not claim that inaccessible full texts are ineligible.",
         {"question":project["question"],"framework":methods.get("framework"),"allowed_framework_fields":FRAMEWORKS,
          "criteria":(methods.get("agentic") or {}).get("criteria"),"counts":counts,
+         "available_sources":list(discovery.SOURCES),
+         "searches":[{key:row.get(key) for key in ("source","query","executed","count","total","error")}
+                     for row in (methods.get("searches") or [])[-30:]],
+         "screening":[{"title":row.get("title"),"items":[{key:item.get(key) for key in ("criterion","verdict","reason")}
+                       for item in (row.get("items") or []) if item.get("verdict")=="fails"]}
+                      for row in ((methods.get("agentic") or {}).get("screening") or {}).get("abstract",{}).get("results",[])
+                      if any(item.get("verdict")=="fails" for item in (row.get("items") or []))][:60],
          "protocol":str((methods.get("protocols") or [{}])[-1].get("text",""))[:4500]})
+    if "sources" not in result:
+        result["sources"]=methods.get("discoverySources") or (methods.get("generation") or {}).get("sources") or []
     return no_ref_revision(result)
 
 
@@ -376,6 +394,37 @@ def plan(request, suggest=True):
                         if isinstance(registration.get(field),str) and registration[field].strip()}}
 
 
+# The project request waits for extraction, so AI reading is capped and runs in parallel.
+AI_EXTRACTION_PAPERS = 20
+
+
+def initial_cells(papers, columns, consent, messages):
+    """Extract with AI when permitted; fall back to keyword matching for anything it cannot read."""
+    jobs = [(number, paper, column) for number, paper in enumerate(papers) for column in columns]
+    failures = []
+
+    def read(job):
+        number, paper, column = job
+        # Stop calling a provider that keeps failing.
+        if consent and number < AI_EXTRACTION_PAPERS and len(failures) < 3:
+            try:
+                return intelligence.extract(paper,column,True)
+            except ValueError as error:
+                failures.append(str(error))
+        return intelligence.extract(paper,column)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(copy_context().run, read, job) for job in jobs]
+        cells = [future.result() for future in futures]
+    if consent:
+        if failures:
+            messages.append("Sebagian ekstraksi AI gagal dan diganti pencocokan kata. Periksa di Matriks bukti. "+failures[0])
+        if len(papers) > AI_EXTRACTION_PAPERS:
+            messages.append(f"AI mengekstraksi {AI_EXTRACTION_PAPERS} sumber pertama; "
+                            f"{len(papers)-AI_EXTRACTION_PAPERS} lainnya memakai pencocokan kata. Periksa di Matriks bukti.")
+    return cells
+
+
 def prepare(project, task, search, merge, timestamp):
     """Keep partial work even when an index or writing provider is unavailable."""
     messages = []
@@ -447,9 +496,9 @@ def prepare(project, task, search, merge, timestamp):
     if kind in {"systematic","scoping","meta"}:
         messages.append("Referensi tersimpan sebagai kandidat. Konfirmasikan kriteria protokol sebelum ekstraksi.")
         return
-    for paper in (x for x in project["papers"] if x.get("pages") or x.get("abstract")):
-        for column in project["columns"]:
-            project["cells"].append(intelligence.extract(paper,column))
+    readable = [x for x in project["papers"] if x.get("pages") or x.get("abstract")]
+    project["cells"].extend(initial_cells(readable,project["columns"],
+                                          task["ai"] and intelligence.provider_info()["configured"],messages))
     if goal not in {"paper","publish"}:
         return
     _, cells = intelligence._valid_cells(project)
@@ -481,6 +530,40 @@ def progress(project):
     return {"steps":steps,"sources":len(papers),"with_evidence":evidence_count}
 
 
+def source_key(paper, stage):
+    """Fingerprint of the screened text, identical to the browser's agenticSourceKey."""
+    source=[paper.get("title") or "",paper.get("abstract") or ""] if stage=="abstract" else paper.get("pages") or []
+    raw=json.dumps(source,ensure_ascii=False,separators=(",",":")).encode("utf-16-le","surrogatepass")
+    value=2166136261
+    for pos in range(0,len(raw),2):
+        value=((value^(raw[pos]+256*raw[pos+1]))*16777619)&0xffffffff
+    return f"{len(raw)//2}:{value:x}"
+
+
+def screening_vote(methods, paper, stage, official_decisions=None):
+    """(verdict, automated): publication years first, then reviewers, then Agent Override."""
+    def saved():
+        if official_decisions is not None:
+            verdict=(official_decisions.get(paper["id"]) or {}).get(stage,{}).get("vote")
+            return verdict or override_vote(methods,paper,stage), not verdict
+        key=json.dumps([paper["id"],stage],separators=(",",":"),ensure_ascii=False)
+        record=(methods.get("screen") or {}).get(key) or {}
+        votes=record.get("votes") or {}
+        first,second=((votes.get(reviewer) or {}).get("vote") for reviewer in ("A","B"))
+        resolved=(record.get("resolution") or {}).get("vote")
+        if resolved or first or second:
+            return resolved or (first if first==second else None), False
+        return override_vote(methods,paper,stage), True
+
+    year=publication_year_check(methods,paper)
+    if year and year["verdict"]=="fails":
+        return "exclude", True
+    verdict,automated=saved()
+    if year and year["verdict"]=="unclear" and stage=="full" and verdict=="include":
+        return None,automated
+    return verdict,automated
+
+
 def override_vote(methods, paper, stage):
     job = methods.get("agentic") or {}
     if stage=="full" and paper["id"] in (job.get("unavailable") or {}) and paper["id"] in (job.get("retrieval") or {}) and not any(
@@ -496,14 +579,8 @@ def override_vote(methods, paper, stage):
     pages = paper.get("pages") or []
     if len(items) != len(criteria) or stage == "full" and not any(pages):
         return None
-    if record.get("sourceKey"):
-        source=[paper.get("title") or "",paper.get("abstract") or ""] if stage=="abstract" else pages
-        raw=json.dumps(source,ensure_ascii=False,separators=(",",":")).encode("utf-16-le","surrogatepass")
-        hash_value=2166136261
-        for pos in range(0,len(raw),2):
-            hash_value=((hash_value^(raw[pos]+256*raw[pos+1]))*16777619)&0xffffffff
-        if record["sourceKey"]!=f"{len(raw)//2}:{hash_value:x}":
-            return None
+    if record.get("sourceKey") and record["sourceKey"]!=source_key(paper,stage):
+        return None
 
     def verified(item, criterion):
         quote, page = item.get("quote"), item.get("page")
@@ -534,7 +611,6 @@ def writing_corpus(project, official_decisions, section=None, *, allow_empty=Fal
     if kind not in {"systematic","scoping","meta"}:
         return
     appraisal_ids={x.get("paper_id") for x in (methods.get("appraisals") or [])+(methods.get("aiAppraisal") or [])}
-    local=methods.get("screen") or {}
     included=[]
     counts={"screened":0,"excluded":0,"missing":0,"full_excluded":0,"pending":0}
     for paper in project["papers"]:
@@ -542,27 +618,8 @@ def writing_corpus(project, official_decisions, section=None, *, allow_empty=Fal
         if paper.get("role")=="example" or ident in (methods.get("duplicateRecords") or {}):
             paper["excluded"]=True
             continue
-        def saved_decision(stage):
-            if official_decisions is not None:
-                verdict=(official_decisions.get(ident) or {}).get(stage,{}).get("vote")
-                return verdict or override_vote(methods,paper,stage), not verdict
-            key=json.dumps([ident,stage],separators=(",",":"),ensure_ascii=False)
-            record=local.get(key) or {}
-            votes=record.get("votes") or {}
-            a,b=((votes.get(reviewer) or {}).get("vote") for reviewer in ("A","B"))
-            resolved=(record.get("resolution") or {}).get("vote")
-            if resolved or a or b:
-                return resolved or (a if a==b else None), False
-            return override_vote(methods,paper,stage), True
-
         def decision(stage):
-            year=publication_year_check(methods,paper)
-            if year and year["verdict"]=="fails":
-                return "exclude", True
-            verdict,automated=saved_decision(stage)
-            if year and year["verdict"]=="unclear" and stage=="full" and verdict=="include":
-                return None,automated
-            return verdict,automated
+            return screening_vote(methods,paper,stage,official_decisions)
 
         abstract=decision("abstract")[0]
         verdict, automated=decision("full")

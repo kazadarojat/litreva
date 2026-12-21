@@ -232,7 +232,11 @@ function renderProjectLibrary() {
         || (scope.value==="full"&&paper.pages?.some(page=>String(page||"").toLowerCase().includes(term)));
     });
     $("#library-results").textContent=rows.length+" referensi";
-    $("#papers").innerHTML=rows.map(paperRow).join("")||'<div class="empty">Belum ada referensi yang cocok.</div>';
+    $("#papers").innerHTML=rows.map(paper=>'<article class="library-reference">'+paperRow(paper)
+      +'<p class="muted thin">'+esc(paper.doi?"DOI · "+paper.doi:"DOI belum tersedia")+' · '+(paper.abstract?"Abstrak tersedia":"Abstrak belum tersedia")+'</p>'
+      +(writable&&(!paper.doi||!paper.abstract)?btn("Lengkapi DOI dan abstrak","library-metadata:"+p.papers.indexOf(paper)):"")
+      +'<details><summary>Abstrak</summary><p class="library-abstract">'+esc(paper.abstract?.trim()||"Abstrak belum tersedia.")+'</p></details>'
+      +libraryPdfActions(paper)+'</article>').join("")||'<div class="empty">Belum ada referensi yang cocok.</div>';
   }
   function update(){
     stored.value="";
@@ -404,20 +408,24 @@ function screeningAiForm(){
   const papers=evidencePapers();
   if(!papers.length)throw Error("Tambahkan artikel sumber di pustaka terlebih dahulu.");
   const previous=p.methods.screeningAi;
-  const suggestedCriteria=previous?.criteria||p.methods.agentic?.criteria||[];
+  const suggestedCriteria=p.methods.agentic?.criteria||previous?.criteria||[];
   const descriptions={meets:"Memenuhi",fails:"Tidak memenuhi",unclear:"Bukti belum cukup"};
   modal("Asisten screening per kriteria",'<form id="screening-ai" class="stack"><p>Masukkan satu syarat inklusi per baris. Gunakan usulan ini untuk memandu pemeriksaan reviewer.</p>'
+    +'<p>Tahun inklusi · '+esc(publicationYearSummary(p.methods.publicationYears))+'</p>'
     +'<label>Tahap<select name="stage"><option value="abstract">Judul dan abstrak</option><option value="full">Teks lengkap</option></select></label>'
-    +'<label>Kriteria inklusi<textarea name="criteria" rows="5" required>'+esc(suggestedCriteria.join("\n"))+'</textarea></label>'
-    +'<fieldset><legend>Pilih 1–12 artikel</legend><div class="long">'+papers.map(paper=>'<label class="checkline"><input type="checkbox" name="paper" value="'+esc(paper.id)+'"> '+esc(paper.title)+'</label>').join("")+'</div></fieldset>'
+    +'<label>Kriteria inklusi dan eksklusi<textarea name="criteria" rows="5" required>'+esc(suggestedCriteria.join("\n"))+'</textarea></label>'
+    +'<p class="muted thin">Kriteria tersimpan pada proyek dan dipakai Agentic. Tulis eksklusi sebagai syarat yang harus dipenuhi.</p>'
+    +'<fieldset><legend>Pilih artikel</legend><label class="checkline"><input type="checkbox" id="screen-all"> Pilih semua artikel</label><div class="long">'+papers.map(paper=>'<label class="checkline"><input type="checkbox" name="paper" value="'+esc(paper.id)+'"> '+esc(paper.title)+'</label>').join("")+'</div></fieldset>'
     +'<label class="checkline"><input type="checkbox" name="consent" required> Izinkan pengiriman kriteria dan cuplikan artikel ke '+esc(catalog.provider)+'</label>'
     +'<p id="screen-ai-progress" role="status"></p><div><button class="primary" type="submit">Jalankan screening AI</button></div></form>'
     +'<div class="stack" id="screen-ai-results"></div>');
   const form=$("#screening-ai"),out=$("#screen-ai-results");
+  $("#screen-all").onchange=event=>{for(const box of form.querySelectorAll('[name="paper"]'))box.checked=event.target.checked;};
   function draw(run){
     if(!run)return;
     out.innerHTML='<h3>Usulan terakhir</h3><p>'+esc(run.stage==="full"?"Teks lengkap":"Judul dan abstrak")+" · "+run.results.length+' artikel</p>'
       +run.results.map(result=>'<details><summary>'+esc(result.title+(result.appliedBy==="agent_override"?" · Keputusan Override":""))+'</summary>'
+        +(result.publicationYear?'<p>'+esc(descriptions[result.publicationYear.verdict])+' · '+esc(result.publicationYear.reason)+'</p>':"")
         +(result.error?'<p class="notice">'+esc(result.error)+'</p>':result.items.map(item=>'<div class="panel"><strong>'+esc(item.criterion)+'</strong>'
           +'<p>'+esc(descriptions[item.verdict])+' · '+esc(item.reason)+'</p>'
           +(item.quote?'<blockquote>'+esc(item.quote)+'</blockquote>':"")
@@ -433,14 +441,23 @@ function screeningAiForm(){
     run(async()=>{
       const criteria=[...new Set(data.get("criteria").split(/\r?\n/).map(line=>line.trim()).filter(Boolean))];
       const selected=data.getAll("paper"),stage=data.get("stage");
-      if(criteria.length<1||criteria.length>12||criteria.some(line=>line.length>240)||!selected.length||selected.length>12)
-        throw Error("Pilih 1–12 artikel dan isi 1–12 kriteria hingga 240 karakter per baris.");
+      if(criteria.length<1||criteria.length>12||criteria.some(line=>line.length>240)||!selected.length)
+        throw Error("Pilih artikel dan isi 1–12 kriteria hingga 240 karakter per baris.");
+      p.methods.agentic??={screening:{}};
+      p.methods.agentic.criteria=criteria;
+      await save();
       form.elements.consent.checked=false;
       const results=[];
-      for(const [i,id] of selected.entries()){
-        $("#screen-ai-progress").textContent="Memeriksa "+(i+1)+" / "+selected.length+" artikel";
-        try{results.push(await json("/api/screening-ai",payload({criteria,stage,paper_id:id,consent:true})));}
-        catch(error){results.push({paper_id:id,title:papers.find(paper=>paper.id===id).title,error:error.message});}
+      const size=stage==="abstract"?25:1;
+      for(let i=0;i<selected.length;i+=size){
+        const ids=selected.slice(i,i+size);
+        $("#screen-ai-progress").textContent="Memeriksa "+(i+1)+"–"+(i+ids.length)+" / "+selected.length+" artikel";
+        try{
+          if(stage==="abstract")results.push(...(await json("/api/screening-ai/batch",payload({criteria,stage,paper_ids:ids,consent:true}))).results);
+          else results.push(await json("/api/screening-ai",payload({criteria,stage,paper_id:ids[0],consent:true})));
+        }catch(error){results.push(...ids.map(id=>({paper_id:id,title:papers.find(paper=>paper.id===id).title,error:error.message})));}
+        p.methods.screeningAi={criteria,stage,results:[...results],at:new Date().toISOString()};
+        await save();
       }
       const record={criteria,stage,results,at:new Date().toISOString()};
       const old=p.methods.screeningAi;

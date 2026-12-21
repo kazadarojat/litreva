@@ -18,18 +18,20 @@ function publicationLinks(item) {
 
 function wosForm(){
   modal("API Web of Science",'<form class="stack" id="wos-form"><p>'+(catalog.wos?"Kunci tersedia.":"Kunci belum tersedia.")
-    +' Kunci yang dimasukkan berlaku selama Litreva berjalan.</p><label>Kunci API Clarivate Starter<input name="key" type="password" autocomplete="off"></label>'
-    +'<div class="actions"><button class="primary" name="intent" value="set">Aktifkan API</button><button class="btn" name="intent" value="clear">Hapus kunci sesi</button></div></form>');
+    +' Kunci yang tidak disimpan hanya berlaku selama Litreva berjalan.</p><label>Kunci API Clarivate Starter<input name="key" type="password" autocomplete="off"></label>'
+    +(catalog.can_save?'<label class="checkline"><input type="checkbox" name="save" checked> Simpan di Windows (terenkripsi) dan aktifkan lagi setelah restart</label>':"")
+    +'<div class="actions"><button type="button" class="btn" data-a="wos-test">Uji koneksi</button><button class="primary" name="intent" value="set">Aktifkan API</button><button class="btn" name="intent" value="clear">Hapus kunci</button></div></form>');
   const form=$("#wos-form");
   form.onsubmit=event=>{
     event.preventDefault();
     const clear=event.submitter.value==="clear",key=form.elements.key.value.trim();
     run(async()=>{
-      const response=await json("/api/wos-config",clear?{clear:true}:{key});
+      if(!clear&&!await gateTest(form,"/api/wos-test",{key}))return;
+      const response=await json("/api/wos-config",clear?{clear:true}:{key,save:form.elements.save?.checked===true});
       catalog.wos=response.configured;
       form.reset();
       dialog.close();
-      notify(catalog.wos?"API Web of Science tersedia.":"Kunci sesi dihapus.");
+      notify(catalog.wos?"API Web of Science tersedia.":"Kunci dihapus.");
     },event.submitter);
   };
   dialog.addEventListener("close",()=>form.reset(),{once:true});
@@ -53,7 +55,7 @@ function renderDiscovery() {
     + '<form id="discovery-form" class="panel search-form"><h2>Kueri dan sumber</h2><div class="search-query-layout">'
     + '<div class="search-query-fields"><div class="generation-edit-field"><label for="discovery-query">Kata kunci, pertanyaan riset, atau DOI</label>'
     + polishButton("search","discovery-query","Kueri Litreva Search")+'<span class="search-query-input">'+icon("search")
-    + '<input id="discovery-query" name="query" maxlength="2000" placeholder="Contoh: feedback AND learning outcomes" value="'+esc(state.query??p.question)+'"></span></div>'
+    + '<input id="discovery-query" name="query" maxlength="2000" placeholder="Contoh: feedback AND learning outcomes" value="'+esc(state.query??p.methods.protocolRevision?.query??p.question)+'"></span></div>'
     + '<div class="search-year-range"><label>Dari tahun<input name="from" type="number" min="1000" max="2999" placeholder="Contoh 2020" value="'+esc(state.from||"")+'"></label>'
     + '<label>Sampai tahun<input name="to" type="number" min="1000" max="2999" placeholder="Contoh 2025" value="'+esc(state.to||"")+'"></label></div>'
     + '<details class="search-disclosure" '+(Object.keys(state.fields||{}).length?'open':'')+'><summary>Judul, penulis, jurnal, dan ISSN</summary><div class="search-advanced-grid">'
@@ -114,14 +116,15 @@ function renderDiscovery() {
     const status=await json("/api/search/credentials",{});
     modal("Kunci API basis data",'<div id="search-key-dialog" class="stack">'
       +["OpenAlex","Semantic Scholar"].map(source=>'<form class="stack" data-search-key="'+source+'"><label>API key '+source+
-        '<input name="key" type="password" maxlength="512" autocomplete="off"></label><div class="actions"><button class="btn">Simpan kunci</button>'
-        +'<button class="btn" type="button" data-clear-key>Hapus kunci sesi</button></div><p class="thin muted" role="status">'
+        '<input name="key" type="password" maxlength="512" autocomplete="off"></label>'
+        +(catalog.can_save?'<label class="checkline"><input type="checkbox" name="save" checked> Simpan di Windows (terenkripsi)</label>':"")
+        +'<div class="actions"><button class="btn">Simpan kunci</button><button class="btn" type="button" data-clear-key>Hapus kunci</button></div><p class="thin muted" role="status">'
         +(status[source]?"Kunci aktif":"Kunci belum tersedia")+'</p></form>').join("")
       +'<div class="actions">'+btn("API Scopus","scopus-settings")+btn("API Web of Science","wos-settings")+'</div></div>');
     dialog.querySelectorAll("[data-search-key]").forEach(panel=>{
       const update=(key,button)=>run(async()=>{
         const source=panel.dataset.searchKey;
-        const result=await json("/api/search/credentials",{source,key});
+        const result=await json("/api/search/credentials",{source,key,save:panel.elements.save?.checked===true});
         panel.reset();
         panel.querySelector("[role=status]").textContent=result[source]?"Kunci aktif":"Kunci belum tersedia";
       },button);
@@ -191,9 +194,9 @@ function renderDiscovery() {
   };
   const renderRows = () => {
     const doiKey=paper=>String(paper.doi||"").trim().toLowerCase().replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)/,"");
-    const libraryIds=new Set(p.papers.map(paper=>paper.id));
-    const libraryDOIs=new Set(p.papers.map(doiKey).filter(Boolean));
-    const inLibrary=paper=>libraryIds.has(paper.id)||libraryDOIs.has(doiKey(paper));
+    const libraryIds=new Map(p.papers.map(paper=>[paper.id,paper]));
+    const libraryDOIs=new Map(p.papers.filter(doiKey).map(paper=>[doiKey(paper),paper]));
+    const libraryPaper=paper=>libraryIds.get(paper.id)||libraryDOIs.get(doiKey(paper));
     const query=resultFilter.value.trim().toLocaleLowerCase();
     const items = state.items.filter(x=>(!filters.checked||x.abstract)
       && (!resultSource.value||(x.origins||[x.source]).includes(resultSource.value))
@@ -245,9 +248,11 @@ function renderDiscovery() {
       ? items.length===state.items.length ? items.length+" referensi unik" : items.length+" dari "+state.items.length+" referensi unik"
       : "";
     if(saveSearch)saveSearch.disabled=!state.submitted;
+    const abstractCount=state.items.filter(item=>item.abstract).length;
     $("#discovery-status").innerHTML = (Object.keys(state.counts).length?'<div class="search-source-summary">'+Object.entries(state.counts).map(([source,loaded])=>
       '<span class="tag">'+esc(source)+' · '+esc(loaded)+' dimuat'
       +(Number.isInteger(state.totals[source])?' / '+esc(state.totals[source])+' total sumber':'')+'</span>').join("")+'</div>':"")
+      +(state.items.length?'<p class="muted thin">'+abstractCount+' dari '+state.items.length+' referensi memiliki abstrak atau ringkasan registri.</p>':"")
       + Object.entries(state.errors).map(([k,v])=>'<p class="notice" role="status"><strong>'+esc(k)+'</strong> · '+esc(v)+'</p>').join("")
       + (Object.values(state.executed).some(Boolean)?'<details class="search-disclosure"><summary>Rincian kueri per basis data</summary><dl>'
         +Object.entries(state.executed).filter(([,query])=>query).map(([source,query])=>'<dt>'+esc(source)+'</dt><dd><code>'+esc(query)+'</code></dd>').join("")
@@ -266,13 +271,17 @@ function renderDiscovery() {
       +items.map(x=>'<tr role="row"><td role="cell" class="search-select"><input type="checkbox" data-id="'+esc(x.id)+'" aria-label="Pilih '+esc(x.title)+'" '+(picked.has(x.id)?'checked':'')+'></td>'
       +'<td role="cell" class="search-publication"><strong>'+esc(x.title)+'</strong>'+(x.authors?'<p class="muted thin">'+esc(x.authors)+'</p>':'')
       +(x.journal||x.doi||x.registry_id?'<p class="muted thin">'+esc([x.journal,x.doi,x.registry_id,x.registry_status].filter(Boolean).join(" · "))+'</p>':'')
-      +(x.abstract?'<details><summary>Abstrak</summary><p>'+esc(x.abstract)+'</p></details>':'')+'</td>'
+      +(x.abstract?'<details><summary>'+ (x.registry_id?"Ringkasan registri":"Abstrak")
+        +(x.abstract_source?' · '+esc(x.abstract_source):"")+'</summary><p>'+esc(x.abstract)+'</p></details>'
+        :'<p class="muted thin">Abstrak belum tersedia</p>')+'</td>'
       +'<td role="cell" class="search-number"><span class="search-mobile-label" aria-hidden="true">Tahun</span>'+esc(x.year||"—")+'</td>'
       +'<td role="cell" class="search-number"><span class="search-mobile-label" aria-hidden="true">Sitasi</span>'+(counts.get(x.id)??"—")+'</td>'
       +'<td role="cell" class="search-number"><span class="search-mobile-label" aria-hidden="true">Sitasi/tahun</span>'+(annualRate(x)?.toFixed(2)??"—")+'</td>'
       +'<td role="cell" class="search-result-sources"><span class="search-mobile-label" aria-hidden="true">Basis data</span>'+esc((x.origins||[x.source]).join(", "))+'</td>'
       +'<td role="cell" class="search-row-actions"><div><button class="mini" data-search-detail="'+esc(x.id)+'">Detail</button>'
-      +(inLibrary(x)?'<span class="tag">Di pustaka</span>':canSave?'<button class="mini" data-discovery-id="'+esc(x.id)+'">Simpan</button>':'')+'</div>'
+      +(canSave&&x.abstract&&libraryPaper(x)&&!libraryPaper(x).abstract
+        ?'<button class="mini" data-discovery-id="'+esc(x.id)+'">Simpan abstrak</button>'
+        :libraryPaper(x)?'<span class="tag">Di pustaka</span>':canSave?'<button class="mini" data-discovery-id="'+esc(x.id)+'">Simpan</button>':'')+'</div>'
       +'<div class="search-publication-links">'+publicationLinks(x)+'</div></td></tr>').join("")
       +'</tbody></table></div>' : '<div class="search-empty">'+icon("search")
       +'<p><span class="search-empty-idle">'+emptyMessage+'</span><span class="search-empty-loading">Mencari artikel di basis data…</span></p></div>';
@@ -444,7 +453,8 @@ function renderDiscovery() {
       for(const item of result.items||[]){
         const existing=byId.get(item.id);
         if(!existing){byId.set(item.id,item);continue;}
-        for(const [key,value] of Object.entries(item)) if(!existing[key]&&value) existing[key]=value;
+        if(!existing.abstract&&item.abstract)existing.abstract_source=item.abstract_source;
+        for(const [key,value] of Object.entries(item)) if(key!=="abstract_source"&&!existing[key]&&value) existing[key]=value;
         existing.origins=[...new Set([...(existing.origins||[]),...(item.origins||[])])];
         existing.citation_sources={...existing.citation_sources,...item.citation_sources};
       }
@@ -456,7 +466,7 @@ function renderDiscovery() {
     if(p.access_role==="owner"||!teamState.enabled){
       await save();
       if(p.methods.agentic){
-        const arrived=[...new Map(replies.flatMap(({result})=>result.items||[]).map(item=>[item.id,item])).values()];
+        const arrived=[...new Set(replies.flatMap(({result})=>(result.items||[]).map(item=>item.id)))].map(id=>byId.get(id));
         if(arrived.length){
           const before=p.papers.length;
           const updated=await json("/api/import",payload({papers:arrived,role:"evidence"}));

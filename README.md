@@ -31,7 +31,7 @@ Jalankan `python build-pages.py` setelah mengubah frontend di `static/` atau pen
 
 Vercel menerbitkan folder `docs/` yang sama melalui `vercel.json`. Atur Root Directory proyek Vercel ke root repo. Untuk melihat Overview proyek lokal di edisi web, ekspor cadangan proyek tanpa lampiran PDF dari Overview lalu impor di Home edisi web.
 
-Klik dua kali **Mulai Litreva.cmd** pada Windows. Aplikasi membuka **http://127.0.0.1:8765** di browser. Pada komputer ini peluncur menggunakan Python bawaan Codex. Di komputer Windows lain, siapkan Python 3.11+ dengan perintah python tersedia; peluncur memasang dependensi ke .venv lokal bila diperlukan. Pada macOS/Linux, instal requirements.txt dalam virtual environment Python lalu jalankan `python server.py --open`.
+Klik dua kali **Mulai Litreva.cmd** pada Windows. Aplikasi membuka **http://127.0.0.1:8765** di browser. Siapkan Python 3.11+; peluncur membuat .venv lokal dan memasang dependensi bila diperlukan. Login ORCID lewat `start-orcid.ps1` memerlukan PowerShell 7 dan .venv tersebut. Pada macOS/Linux, instal requirements.txt dalam virtual environment Python lalu jalankan `python server.py --open`.
 
 ## Review pertama
 
@@ -46,7 +46,7 @@ Klik dua kali **Mulai Litreva.cmd** pada Windows. Aplikasi membuka **http://127.
 
 Di **Home → Pengaturan ruang kerja → Tampilan aplikasi**, pilih tema, warna aksen, font, ukuran teks, kepadatan, dan lebar area kerja. Pilihan langsung terlihat dan disimpan di browser. **Pulihkan bawaan** mengembalikan pengaturan awal. Font lokal mengikuti ketersediaan font di perangkat.
 
-Di **Home**, **Pilih alat proyek** memungkinkan Anda menentukan proyek lalu menyesuaikan menu proyek tersebut. Pengaturan model tersedia di **Home → Penyedia AI**. Mode lokal mengekstrak potongan teks dan menyusun draf berbasis aturan. Untuk generasi model bahasa, masukkan URL API kompatibel Chat Completions, model dan kunci bila diperlukan. Pengaturan lewat layar ini berada dalam memori selama server hidup. Anda dapat memakai endpoint HTTPS penyedia atau endpoint model yang berjalan pada localhost. Setiap tindakan yang mengirim teks meminta persetujuan. Tombol **LR** menyediakan pengaturan proyek dan akun.
+Di **Home**, **Pilih alat proyek** memungkinkan Anda menentukan proyek lalu menyesuaikan menu proyek tersebut. Pengaturan model tersedia di **Home → Penyedia AI**. Mode lokal mengekstrak potongan teks dan menyusun draf berbasis aturan. Untuk generasi model bahasa, masukkan URL API kompatibel Chat Completions, model dan kunci bila diperlukan. Pengaturan sesi berada dalam memori selama server hidup; di Windows, opsi simpan dan preset menyimpan konfigurasi serta kunci terenkripsi untuk akun Windows aktif. Anda dapat memakai endpoint HTTPS penyedia atau endpoint model yang berjalan pada localhost. Setiap tindakan yang mengirim teks meminta persetujuan. Tombol **LR** menyediakan pengaturan proyek dan akun.
 
 ## Proyek dari satu prompt
 
@@ -54,7 +54,9 @@ Tulis pertanyaan di composer **Home**, lalu klik **Kirim prompt**. **Preferensi*
 
 Untuk **Full paper dengan AI untuk pengajuan jurnal**, aktifkan penyedia AI, beri persetujuan pengiriman materi, dan isi jurnal tujuan bila sudah dipilih. Litreva menyusun draf dari kutipan yang dapat ditelusuri. Periksa klaim, kecukupan bukti, dan aturan di **Jurnal tujuan** sebelum mengirimkan naskah.
 
-**Systematic review**, **Scoping review**, dan **Meta-analisis** menyimpan rancangan protokol serta kandidat pustaka. Draf menunggu seleksi teks lengkap dan ekstraksi bukti. Systematic review dan meta-analisis juga memerlukan appraisal. Naskah meta-analisis mengambil angka dari analisis yang sudah disimpan. Untuk artikel empiris, penulis menyediakan data dan hasil analisisnya sendiri.
+**Systematic review**, **Scoping review**, dan **Meta-analisis** menyimpan rancangan protokol serta kandidat pustaka. Draf menunggu seleksi teks lengkap dan ekstraksi bukti. Systematic review dan meta-analisis juga memerlukan appraisal. Naskah meta-analisis mengambil angka dari analisis yang sudah disimpan.
+
+**Alur otomatis systematic review** di Overview menyimpan kemajuan setiap tahap. PDF terbuka diambil dari PMC Cloud, Europe PMC, dan lokasi terbuka OpenAlex; DOI dan isi PDF diperiksa sebelum dipakai. Unpaywall dapat diaktifkan melalui `LITREVA_UNPAYWALL_EMAIL` dengan alamat email kontak yang valid. Unduhan hanya diizinkan dari host HTTPS tepercaya; salinan lain dapat diunggah manual. Gangguan koneksi dan blokir sumber menghentikan alur, bukan otomatis dihitung sebagai laporan tidak diperoleh. Pilihan **Tandai tidak diperoleh** hanya berlaku setelah pencarian selesai tanpa salinan. Nol studi menghasilkan **laporan seleksi**, bukan fullpaper atau hasil meta-analisis. Ketidakpastian judul/abstrak tetap diteruskan ke teks lengkap agar studi tidak salah dieksklusi. Untuk artikel empiris, penulis menyediakan data dan hasil analisisnya sendiri.
 
 Untuk **Paket metadata PROSPERO**, pilih systematic review atau meta-analisis berbasis systematic review. Lengkapi data registrasi di **Overview**, pantau jumlah bidang yang sudah terisi, dan periksa kelayakan melalui portal PROSPERO. **Overview** juga menyediakan kerangka **PICO, PECO, atau PEO** dan tombol ekspor **Markdown** serta **JSON**.
 
@@ -78,6 +80,16 @@ Untuk konfigurasi tetap, tetapkan variabel lingkungan LITREVA_AI_URL, LITREVA_AI
 - **Kemiripan teks** membandingkan naskah dengan korpus proyek dan memberi rincian kecocokan. Hasil bergantung pada korpus dan filter. Repositori komersial Turnitin memerlukan kerja sama tersendiri.
 - **Indikasi AI** memakai layanan dan profil validasi bahasa milik institusi bila dikonfigurasi. Kontrak endpoint dan konfigurasi LITREVA_DETECTOR_URL, LITREVA_DETECTOR_PROFILE serta token opsional tercantum di awal detector.py. Bila belum ada penyedia, aplikasi tetap menyediakan riwayat kontribusi AI aktual tanpa mengeluarkan skor detektor.
 - **Jurnal tujuan** menguji naskah terhadap panduan dan aturan yang dicatat pengguna, termasuk struktur serta batas kata.
+
+## Sebelum submit
+
+Panel **Kesiapan submit** di halaman Manuskrip berisi:
+
+- **Periksa kesiapan**: deklarasi kosong, studi yang belum disitasi, klaim lemah, batas kata jurnal, PRISMA, dan lainnya.
+- **Unduh paket submit (.zip)**: naskah Word dan LaTeX, title page, cover letter, highlights, checklist PRISMA 2020, dan berkas suplemen. Ganti setiap tanda `[TO BE COMPLETED]`.
+- **Profil jurnal**, **GRADE**, **catatan penelusuran manual**, **telaah oleh AI**, dan **daftar review serupa**.
+
+Semua hasil AI adalah draf. Penulis tetap memeriksa angka, kutipan, dan penilaian.
 
 ## Penyimpanan dan pengoperasian
 

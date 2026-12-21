@@ -43,7 +43,7 @@ const appEnglish={
   "Simpan bahasa":"Save language","Kirim prompt":"Send prompt","Preferensi":"Preferences","Manuskrip tersimpan":"Manuscript saved",
   "Simpan":"Save","Tutup":"Close","Sembunyikan":"Hide","Lanjutkan":"Continue","Pilih proyek":"Select project",
   "Susun, tinjau, dan ekspor artikel dari proyek ini.":"Write, review, and export this project's manuscript.",
-  "Mode lokal":"Local mode","Model opsional":"Optional model","Lihat semua aplikasi":"Show all tools"
+  "Mode lokal":"Local mode","Ganti":"Change","Atur":"Set up","Model opsional":"Optional model","Lihat semua aplikasi":"Show all tools"
 };
 let appLanguage=localStorage.getItem("litreva-app-language")==="en"?"en":"id";
 const ui=text=>appLanguage==="en"?(appEnglish[text]||text):text;
@@ -144,6 +144,14 @@ function homeGallery(){
         +'<span><strong>'+esc(label)+'</strong><small>'+esc(appDescriptions[key])+'</small></span></button>').join("")
       +'</div></section>').join("")+'</div><p class="muted" id="home-app-empty" role="status" hidden>Tidak ada aplikasi yang cocok.</p></div></section>';
 }
+function updateModelChip(){
+  const chip=$("#model-chip");
+  if(!chip||!catalog)return;
+  chip.classList.toggle("off",!catalog.ai);
+  chip.innerHTML=catalog.ai?'<i></i>Model AI: <b>'+esc(catalog.model||"—")+'</b> · '+esc(catalog.provider)
+    :'<i></i>Model AI: <b>belum aktif</b>';
+  chip.onclick=()=>providerForm();
+}
 function renderHome(){
   root.innerHTML=generationComposer()
     +homeGallery()
@@ -225,9 +233,14 @@ function renderAbout(){
    +'<li>Susun naskah di <strong>Manuskrip</strong>. Gunakan menu ekspor proyek untuk menyimpan salinan JSON atau Markdown.</li>'
    +'</ol></section><section class="panel"><h2>Bagaimana Litreva dibuat</h2>'
    +'<p>Antarmukanya dibuat dengan HTML, CSS, dan JavaScript. Layanan Python menangani pencarian ilmiah, pengolahan dokumen, dan koneksi penyedia AI. Pada versi lokal, proyek disimpan dalam basis data SQLite.</p>'
-   +'<p>Di Windows, jalankan peluncur Litreva dan buka <a href="http://127.0.0.1:8765">Litreva di localhost</a>. Pencarian basis data daring membutuhkan internet. Sumber tertentu juga membutuhkan kunci API atau langganan.</p></section></div>';
+   +'<p>Di Windows, jalankan peluncur Litreva dan buka <a href="http://127.0.0.1:8765">Litreva di localhost</a>. Pencarian basis data daring membutuhkan internet. Sumber tertentu juga membutuhkan kunci API atau langganan.</p></section>'
+   +'<section class="panel"><h2>Pengembang</h2><h3>Fahmi Achmad Darojat</h3>'
+   +'<p>Memiliki minat pada bidang medis, inovasi, dan penelitian. Eksplorasi risetnya mencakup bioteknologi, akustik, dan agrikultur inovatif.</p>'
+   +'<div class="actions"><a class="btn" href="https://kazadarojat.github.io/cv/#about" target="_blank" rel="noopener noreferrer">Profil pengembang</a>'
+   +'<a class="btn" href="https://wa.me/6285135336002" target="_blank" rel="noopener noreferrer">WhatsApp · +62 851-3533-6002</a></div></section></div>';
 }
 function render(){
+ updateModelChip();
  progressObserver?.disconnect();
  closeProjectPicker();
  closeWorkspaceMenu();
@@ -265,37 +278,96 @@ function render(){
  else if(view==="aiappraisal"){renderAiAppraisal()}
  else if(view==="library"){renderProjectLibrary()}
  else if(view==="matrix"){renderEvidenceMatrix()}
- else if(view==="draft"){renderManuscript()}
+ else if(view==="draft"){renderManuscript();renderSubmissionPanel()}
  else if(view==="studio"){renderVisualStudio()}
- else if(view==="screening" && teamState.enabled){root.innerHTML=heading("Seleksi studi","Keputusan disimpan dengan identitas akun masing-masing.")+'<section id="screening-workspace" class="panel stack"></section>';teamUI.screen(p.id,evidencePapers(),$("#screening-workspace"),p);} else if(view==="synthesis"){root.innerHTML=heading("Sintesis dan klaim","Bandingkan bukti dan tinjau kesimpulan manuskrip.",btn("Ekspor laporan bukti","export-research-report"));const section=document.createElement("section");root.append(section);window.renderAnalysis({p,root:section,save,esc,notify});} else {root.innerHTML="";window.renderMethods(view,{p,root,save,esc,notify})}
- if(view==="screening"&&(!teamState.enabled||p.access_role==="owner"))root.insertAdjacentHTML("afterbegin",'<div class="actions withgap">'+btn("Asisten screening AI","screening-ai")+'</div>');
+ else if(view==="screening" && teamState.enabled){root.innerHTML=heading("Seleksi studi","Keputusan disimpan dengan identitas akun masing-masing.")+'<section id="screening-workspace" class="panel stack"></section>';teamUI.screen(p.id,evidencePapers(),$("#screening-workspace"),p);} else if(view==="synthesis"){root.innerHTML=heading("Sintesis dan klaim","Bandingkan bukti dan tinjau kesimpulan manuskrip.",btn("Ekspor laporan bukti","export-research-report"));const section=document.createElement("section");root.append(section);window.renderAnalysis({p,root:section,save,esc,notify,verify:button=>run(async()=>{await save();p=await json("/api/claims/verify",payload({consent:true}));render();notify("Pemeriksaan klaim tersimpan.")},button)});} else {root.innerHTML="";window.renderMethods(view,{p,root,save,esc,notify})}
+ if(view==="screening"&&(!teamState.enabled||p.access_role==="owner"))root.insertAdjacentHTML("afterbegin",'<div class="actions withgap">'
+   +btn("Asisten screening AI","screening-ai")+btn("Tahun inklusi · "+publicationYearSummary(p.methods.publicationYears),"publication-years")+'</div>');
 }
 
 async function run(fn,el){if(busy)return;busy=true;let old;if(el?.tagName==="BUTTON"){old=el.textContent;el.disabled=true;el.textContent="Memproses…"}try{await fn()}catch(e){notify(e.message);if(dialog.open){let n=$("#modalerror");if(!n){n=document.createElement("p");n.id="modalerror";n.className="notice";$("#dialogbody").append(n)}n.textContent=e.message}}finally{busy=false;if(old!==undefined){el.disabled=false;el.textContent=old}}}
+function testBox(host){let b=host.querySelector(".test-box");if(!b){b=document.createElement("p");b.className="test-box";host.append(b)}return b}
+async function runTest(host,path,body){
+  const box=testBox(host);box.className="test-box";box.textContent="Menguji koneksi…";
+  let r;try{r=await json(path,body)}catch(e){r={ok:false,error:e.message}}
+  box.className="test-box "+(r.ok?"ok":"bad");
+  box.textContent=r.ok?"✓ Berhasil terhubung ("+r.ms+" ms). Kunci dan layanan bisa dipakai.":"✗ Gagal: "+r.error;
+  return r;
+}
+// Test before saving. If it fails, the next click saves anyway (for services that block the test request).
+async function gateTest(host,path,body){
+  if(host.dataset.skipTest==="1")return true;
+  const r=await runTest(host,path,body);
+  if(r.ok)return true;
+  host.dataset.skipTest="1";
+  testBox(host).textContent+=" — Perbaiki datanya, atau klik tombol yang sama sekali lagi untuk tetap menyimpan tanpa lulus uji.";
+  host.addEventListener("input",()=>{delete host.dataset.skipTest},{once:true});
+  return false;
+}
+const PROVIDER_TEMPLATES={
+  google:{url:"https://generativelanguage.googleapis.com/v1beta/openai",model:"gemini-3.5-flash-lite",embedding:"gemini-embedding-001",
+    keyhint:"Tempel kunci dari Google AI Studio",
+    hint:"Google AI Studio: buat kunci di aistudio.google.com/apikey, lalu tekan Uji koneksi. Model lama (mis. gemini-2.5-flash) bisa ditolak untuk akun baru; jika model ditolak, ganti dengan model Gemini yang masih tersedia."}
+};
+document.addEventListener("change",e=>{
+  if(e.target.id!=="provider-template")return;
+  const t=PROVIDER_TEMPLATES[e.target.value],hint=$("#template-hint");
+  if(!t){hint.hidden=true;return}
+  $("#endpoint").value=t.url;$("#model").value=t.model;$("#embedding-model").value=t.embedding;
+  const key=$("#key");if(key.value===KEY_MASK)key.value="";key.placeholder=t.keyhint||"Tempel kunci API";key.focus();
+  hint.textContent=t.hint;hint.hidden=false;
+});
+// Tidy a pasted Base URL: add https://, drop spaces, ?key=..., #fragment and a trailing /chat/completions.
+function cleanEndpoint(){
+  const f=$("#endpoint");let v=f.value.trim().replace(/\s+/g,"");
+  if(v&&!/^[a-z]+:\/\//i.test(v))v=(/^(localhost|127\.0\.0\.1)/.test(v)?"http://":"https://")+v;
+  try{
+    const u=new URL(v),k=u.searchParams.get("key"),key=$("#key");
+    if(k&&key&&(!key.value||key.value===KEY_MASK))key.value=k;
+    u.search="";u.hash="";u.username="";u.password="";
+    v=u.toString().replace(/\/+$/,"").replace(/\/chat\/completions$/,"");
+  }catch(e){}
+  f.value=v;return v;
+}PROVIDER_TEMPLATES.nvidia={url:"https://integrate.api.nvidia.com/v1",model:"nvidia/nemotron-3.5-lightning-30b-a3b",embedding:"",keyhint:"Tempel kunci nvapi-... dari build.nvidia.com",
+  hint:"NVIDIA NIM: buat kunci (nvapi-...) di build.nvidia.com. Chat teruji berjalan; model embedding NVIDIA belum tersedia untuk semua akun, jadi biarkan kosong dan pakai pencarian lokal."};
+const KEY_MASK="••••••••••••••••";
+function keyValue(){const v=$("#key").value;return v===KEY_MASK?"":v}
 async function providerForm(){
   const saved=await json("/api/provider");
-  modal("Penyedia AI",'<div class="stack provider-settings"><p>Pilih Codex atau penyedia API.</p>'
+  const presets=saved.can_save?(await json("/api/provider-presets")).items:[];
+  const presetList=saved.can_save?'<section class="preset-list"><h3>Preset tersimpan</h3>'
+    +(presets.length?presets.map(x=>'<div class="preset-row"><div><b>'+esc(x.name)+'</b>'+(x.active?' <span class="tag">Aktif</span>':'')
+      +'<small>'+esc(x.model)+' · '+esc(x.host)+(x.has_key?'':' · tanpa kunci')+'</small></div>'
+      +'<button class="mini" data-a="preset-use" data-name="'+esc(x.name)+'">Pakai</button>'
+      +'<button class="mini" data-a="preset-fill" data-name="'+esc(x.name)+'" data-url="'+esc(x.url)+'" data-model="'+esc(x.model)+'">Edit</button>'
+      +'<button class="mini" data-a="preset-delete" data-name="'+esc(x.name)+'">Hapus</button></div>').join(""):'<p class="muted thin">Belum ada preset. Isi formulir di bawah, beri nama, lalu simpan sebagai preset.</p>')
+    +'</section><hr>':"";
+  modal("Penyedia AI",'<div class="stack provider-settings">'+presetList+'<p>Pilih Codex atau penyedia API.</p>'
     +btn("Gunakan akun Codex","setcodex","primary")+'<p>Codex memakai limit akun yang masuk.</p><hr>'
+    +'<label>Templat penyedia<select id="provider-template"><option value="">Kustom / isi sendiri</option><option value="google">Google AI Studio (Gemini)</option><option value="nvidia">NVIDIA NIM</option></select></label><p class="muted thin" id="template-hint" hidden></p>'
     +input("Base URL API","endpoint",saved.url)+input("Nama model chat","model",saved.model)
     +input("Model embedding (opsional)","embedding-model",saved.embedding||catalog.embedding||"")
     +input("Model vision (opsional)","vision-model",saved.vision||catalog.vision||"")
-    +'<label>Kunci API (opsional untuk model lokal)<input type="password" autocomplete="new-password" id="key"></label>'
-    +(saved.has_key?'<label class="checkline"><input type="checkbox" id="provider-reuse" checked> Gunakan kunci tersimpan untuk Base URL yang sama</label>':'')
-    +(saved.can_save?'<label class="checkline"><input type="checkbox" id="provider-save"'+(saved.url?' checked':'')+'> Simpan di Windows dan aktifkan kembali setelah restart</label>':'')
-    +btn("Aktifkan penyedia API","setprovider")+'</div>');
+    +'<label>Kunci API (opsional untuk model lokal)<input type="password" autocomplete="new-password" id="key" value="'+(saved.has_key?KEY_MASK:"")+'" placeholder="'+(saved.has_key?"●●●●●●●● tersimpan — kosongkan untuk tetap memakainya":"")+'"></label><div class="actions"><button type="button" class="mini" data-a="key-show">Tampilkan</button><button type="button" class="mini" data-a="key-copy">Salin</button></div>'
+    +(saved.has_key?'<p class="muted thin">✓ Kunci API untuk Base URL ini sudah tersimpan di Windows (tidak ditampilkan demi keamanan). Kosongkan kolom kunci untuk tetap memakainya; kunci tidak dihapus saat Anda berganti penyedia.</p>':'')
+    +(saved.can_save?'<label class="checkline"><input type="checkbox" id="provider-save" checked> Simpan di Windows dan aktifkan kembali setelah restart</label>':'')
+    +btn("Uji koneksi","provider-test")+btn("Aktifkan penyedia API","setprovider","primary")
+    +(saved.can_save?input("Nama preset (mis. Agnes cepat)","preset-name","")+btn("Simpan sebagai preset","preset-save"):"")+'</div>');
 }
 function scopusForm(){
   modal("API Scopus",'<form id="scopus-config" class="stack"><p>Status · '+(catalog.scopus?"Kredensial tersedia":"Kredensial belum tersedia")+'</p>'
-    +'<p>Kunci Elsevier memerlukan akses Scopus. Entri dari pengaturan ini disimpan di memori server untuk akun ini sampai server ditutup.</p>'
+    +'<p>Kunci Elsevier memerlukan akses Scopus. Kunci yang tidak disimpan hanya ada di memori server sampai server ditutup.</p>'
     +'<label>API key Elsevier<input type="password" name="key" autocomplete="off" maxlength="512" required></label>'
     +'<label>Token institusi (opsional)<input type="password" name="token" autocomplete="off" maxlength="512"></label>'
-    +'<div class="actions"><button class="primary" type="submit">Simpan API Scopus</button>'
-    +'<button type="button" class="btn" data-a="scopus-clear">Hapus kredensial sesi</button></div></form>');
+    +(catalog.can_save?'<label class="checkline"><input type="checkbox" name="save" checked> Simpan di Windows (terenkripsi untuk akun Windows ini) dan aktifkan lagi setelah restart</label>':"")
+    +'<div class="actions"><button type="button" class="btn" data-a="scopus-test">Uji koneksi</button><button class="primary" type="submit">Simpan API Scopus</button>'
+    +'<button type="button" class="btn" data-a="scopus-clear">Hapus kredensial</button></div></form>');
   $("#scopus-config").onsubmit=event=>{
     event.preventDefault();
     const form=event.currentTarget;
     run(async()=>{
-      const result=await json("/api/scopus-config",Object.fromEntries(new FormData(form)));
+      if(!await gateTest(form,"/api/scopus-test",{key:form.elements.key.value,token:form.elements.token.value}))return;
+      const result=await json("/api/scopus-config",{key:form.elements.key.value,token:form.elements.token.value,save:form.elements.save?.checked===true});
       catalog.scopus=result.configured;
       dialog.close();
       notify("Kredensial disimpan. Pilih Scopus pada basis data pencarian.");
@@ -313,19 +385,67 @@ async function action(a,el){const [op,arg,sub]=a.split(":");if(await manageProje
  if(op==="profile"){dialog.close();return loadRoute("#profile");}
  if(op==="scopus-settings")return scopusForm();
  if(op==="wos-settings")return wosForm();
+ if(op==="key-show"||op==="key-copy"){
+   const field=$("#key");
+   if(op==="key-show"&&field.type==="text"){field.type="password";setTimeout(()=>el.textContent="Tampilkan",50);return}
+   let value=field.value;
+   if(value===KEY_MASK||!value){value=(await json("/api/provider-key",{url:cleanEndpoint()})).key||"";if(!value)return notify("Belum ada kunci tersimpan untuk Base URL ini.")}
+   if(op==="key-copy"){await navigator.clipboard.writeText(value);return notify("Kunci disalin ke clipboard.")}
+   field.value=value;field.type="text";setTimeout(()=>el.textContent="Sembunyikan",50);return;
+ }
+ if(op==="provider-test"){
+   await runTest($("#dialogbody"),"/api/provider-test",{url:cleanEndpoint(),model:$("#model").value,key:keyValue()});
+   return;
+ }
+ if(op==="scopus-test"){
+   const f=$("#scopus-config").elements;
+   await runTest($("#scopus-config"),"/api/scopus-test",{key:f.key.value,token:f.token.value});
+   return;
+ }
+ if(op==="wos-test"){
+   await runTest($("#wos-form"),"/api/wos-test",{key:$("#wos-form").elements.key.value});
+   return;
+ }
+ if(op==="preset-use"){
+   await json("/api/provider-preset/use",{name:el.dataset.name});
+   catalog=await json("/api/projects");updateModelChip();
+   $("#generation-form")?.dispatchEvent(new Event("providerchange"));
+   notify("Preset \""+el.dataset.name+"\" aktif.");
+   return providerForm();
+ }
+ if(op==="preset-delete"){
+   if(!confirm("Hapus preset \""+el.dataset.name+"\"? Kunci API di preset ini ikut terhapus."))return;
+   await json("/api/provider-preset/delete",{name:el.dataset.name});
+   return providerForm();
+ }
+ if(op==="preset-fill"){
+   $("#endpoint").value=el.dataset.url;$("#model").value=el.dataset.model;$("#preset-name").value=el.dataset.name;
+   $("#key").value="";$("#key").placeholder="Kosongkan untuk memakai kunci yang tersimpan";$("#key").focus();
+   return;
+ }
+ if(op==="preset-save"){
+   const name=$("#preset-name").value.trim();
+   await json("/api/provider-preset",{name,url:cleanEndpoint(),model:$("#model").value,key:keyValue(),
+     embedding:$("#embedding-model").value,vision:$("#vision-model").value});
+   notify("Preset \""+name+"\" disimpan.");
+   return providerForm();
+ }
  if(op==="setcodex"){
    await json("/api/provider",{kind:"codex"});
    catalog=await json("/api/projects");
+   updateModelChip();
    $("#generation-form")?.dispatchEvent(new Event("providerchange"));
    dialog.close();
    notify("Codex aktif untuk sesi ini.");
    return;
  }
  if(op==="setprovider"){
+   if(!await gateTest($("#dialogbody"),"/api/provider-test",{url:cleanEndpoint(),model:$("#model").value,key:keyValue()}))return;
    const save=$("#provider-save")?.checked===true;
-   await json("/api/provider",{save,reuse_key:$("#provider-reuse")?.checked===true,url:$("#endpoint").value,model:$("#model").value,key:$("#key").value,
+   await json("/api/provider",{save,reuse_key:$("#provider-reuse")?.checked===true,url:cleanEndpoint(),model:$("#model").value,key:keyValue(),
      embedding:$("#embedding-model").value,vision:$("#vision-model").value});
    catalog=await json("/api/projects");
+   updateModelChip();
    $("#generation-form")?.dispatchEvent(new Event("providerchange"));
    dialog.close();
    notify(save?"Penyedia AI disimpan dan aktif.":"Penyedia AI aktif untuk sesi ini.");
@@ -355,11 +475,42 @@ async function action(a,el){const [op,arg,sub]=a.split(":");if(await manageProje
  if(op==="import"){modal("Impor referensi",'<div class="stack"><label>Berkas PDF, RIS, BibTeX, atau daftar DOI<input type="file" id="files" multiple accept=".pdf,.ris,.bib,.bibtex,.doi,.txt"></label><label>Atau impor folder PDF<input type="file" id="pdf-folder" webkitdirectory multiple></label>'+input("Atau masukkan DOI","doi")+'<label>Peran<select id="role"><option value="evidence">Sumber bukti</option><option value="example">Contoh penulisan</option></select></label>'+btn("Impor ke pustaka","doimport","primary")+'</div>');return}
  if(op==="doimport"){const files=[...$("#files").files,...Array.from($("#pdf-folder").files).filter(file=>/\.pdf$/i.test(file.name))],doi=$("#doi").value.trim(),role=$("#role").value;if(doi)files.push(new File([doi],"references.doi"));if(!files.length)throw Error("Pilih berkas atau masukkan DOI.");const errors=[];for(const f of files){try{if(f.size>30*1024*1024)throw Error("Batas 30 MB per berkas.");const data=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(",")[1]);r.onerror=rej;r.readAsDataURL(f)});p=await json("/api/import",payload({filename:f.name,file:data,role}))}catch(e){errors.push(f.name+" — "+e.message)}}render();if(errors.length)throw Error(errors.join(" · "));dialog.close();notify("Impor selesai.");return}
 
- if(op==="paper"){const x=p.papers[+arg];modal("Detail referensi",'<div class="stack">'+input("Judul","ptitle",x.title)+input("Penulis","pauthors",x.authors)+'<p class="muted">'+esc([x.year,x.doi].filter(Boolean).join(" · "))+' · '+(x.pages?.length||0)+' halaman</p><label>Peran<select id="prole"><option value="evidence">Sumber bukti</option><option value="example">Contoh penulisan</option></select></label><label><span><input id="excluded" type="checkbox" '+(x.excluded?"checked":"")+'> Keluarkan dari korpus analisis</span></label>'+input("ID studi (sama untuk laporan dari studi yang sama)","studyid",x.study_id||"")+input("Tag (pisahkan dengan koma)","tags",(x.tags||[]).join(", "))+input("Catatan","notes",x.notes||"",true)+pdfLink(x)+(x.pages?.length?btn("Anotasi PDF","annotations:"+arg):"")+'<details><summary>Baca teks sumber</summary><div class="long">'+(x.pages?.length?x.pages.map((t,i)=>'<h4>Halaman '+(i+1)+'</h4><pre>'+esc(t)+'</pre>').join(""):'<pre>'+esc(x.abstract||"Teks belum tersedia.")+'</pre>')+'</div></details>'+btn("Simpan referensi","paperupdate:"+arg,"primary")+'</div>');$("#prole").value=x.role||"evidence";return}
- if(op==="paperupdate"){const x=p.papers[+arg];Object.assign(x,{title:$("#ptitle").value,authors:$("#pauthors").value,role:$("#prole").value,notes:$("#notes").value,study_id:$("#studyid").value.trim(),tags:$("#tags").value.split(",").map(t=>t.trim()).filter(Boolean),excluded:$("#excluded").checked});if(x.excluded||x.role==="example")p.claims.filter(c=>c.paper_id===x.id||c.paper_ids?.includes(x.id)).forEach(c=>c.stale=true);await save();dialog.close();render();return}
+ if(["library-pdf","library-retrieve","library-ask","library-metadata"].includes(op)){
+   const paper=p.papers[Number(arg)];
+   if(!paper)throw Error("Referensi tidak ditemukan.");
+   if(op==="library-metadata"){
+     if(pending)await save();
+     p={...p,...await json("/api/library/complete-metadata",payload({paper_id:paper.id}))};
+     const updated=p.papers.find(item=>item.id===paper.id);
+     render();
+     notify(updated.doi&&updated.abstract?"DOI dan abstrak tersedia.":"Metadata belum lengkap. Periksa sumber atau lengkapi secara manual.");
+     return;
+   }
+   if(op==="library-ask"){
+     dialog.close();
+     showRoute("ask");
+     const form=$("#ask-papers");
+     for(const checkbox of form.querySelectorAll('[name="paper"]'))checkbox.checked=checkbox.value===paper.id;
+     form.elements.question.focus();
+     return;
+   }
+   if(op==="library-pdf")return openLibraryPdf(paper);
+   if(pending)await save();
+   p=await json("/api/retrieve-fulltext",payload({paper_id:paper.id}));
+   const result=p.methods.agentic.retrieval[paper.id];
+   render();
+   notify(result.detail);
+   const updated=p.papers.find(item=>item.id===paper.id);
+   if(updated?.pages?.length)await openLibraryPdf(updated);
+   return;
+ }
+ if(op==="paper"){const x=p.papers[+arg];modal("Detail referensi",'<div class="stack">'+input("Judul","ptitle",x.title)+input("Penulis","pauthors",x.authors)+input("DOI","paperdoi",x.doi||"")+input("Abstrak","paperabstract",x.abstract||"",true)+'<label>Tahun publikasi<input id="pyear" type="number" min="1400" max="2199" value="'+esc(x.year)+'"></label>'+'<p class="muted">'+esc([x.year,x.doi].filter(Boolean).join(" · "))+' · '+(x.pages?.length||0)+' halaman</p><label>Peran<select id="prole"><option value="evidence">Sumber bukti</option><option value="example">Contoh penulisan</option></select></label><label><span><input id="excluded" type="checkbox" '+(x.excluded?"checked":"")+'> Keluarkan dari korpus analisis</span></label>'+input("ID studi (sama untuk laporan dari studi yang sama)","studyid",x.study_id||"")+input("Tag (pisahkan dengan koma)","tags",(x.tags||[]).join(", "))+input("Catatan","notes",x.notes||"",true)+libraryPdfActions(x)+(x.pages?.length?btn("Anotasi PDF","annotations:"+arg):"")+'<details><summary>Baca teks sumber</summary><div class="long">'+(x.pages?.length?x.pages.map((t,i)=>'<h4>Halaman '+(i+1)+'</h4><pre>'+esc(t)+'</pre>').join(""):'<pre>'+esc(x.abstract||"Teks belum tersedia.")+'</pre>')+'</div></details>'+btn("Simpan referensi","paperupdate:"+arg,"primary")+'</div>');$("#prole").value=x.role||"evidence";return}
+ if(op==="no-ref")return openNoRefReview();
+ if(op==="paperupdate"){const x=p.papers[+arg],year=$("#pyear");if(!year.reportValidity())return;Object.assign(x,{title:$("#ptitle").value,authors:$("#pauthors").value,doi:$("#paperdoi").value.trim(),abstract:$("#paperabstract").value.trim(),year:year.value,role:$("#prole").value,notes:$("#notes").value,study_id:$("#studyid").value.trim(),tags:$("#tags").value.split(",").map(t=>t.trim()).filter(Boolean),excluded:$("#excluded").checked});if(x.excluded||x.role==="example")p.claims.filter(c=>c.paper_id===x.id||c.paper_ids?.includes(x.id)).forEach(c=>c.stale=true);await save();dialog.close();render();return}
  if(op==="column")return matrixColumnForm(arg);
  if(op==="matrix-ai")return matrixAiForm(arg,sub);
  if(op==="screening-ai")return screeningAiForm();
+ if(op==="publication-years")return openPublicationYears();
  if(op==="semantic-search")return semanticSearchForm();
  if(op==="library-connector")return libraryConnectorForm();
  if(op==="visual-extraction")return visualExtractionForm(arg,sub);
@@ -376,7 +527,7 @@ async function action(a,el){const [op,arg,sub]=a.split(":");if(await manageProje
  if(op==="claim"){const z=p.claims[+arg],x=p.papers.find(v=>v.id===z.paper_id);modal("Jejak bukti",'<p>'+esc(z.text)+'</p><b>'+esc(x?.title)+'</b><p>'+esc(z.page?"Halaman "+z.page:"Abstrak")+'</p><blockquote>'+esc(z.quote)+'</blockquote>'+pdfLink(x,z.page)+visualProof(z));return}
  if(op==="versions"){modal("Riwayat revisi",p.history.slice().reverse().map((x,i)=>'<details><summary>'+esc(x.at)+'</summary><pre>'+esc(x.text)+'</pre>'+btn("Pulihkan","restore:"+(p.history.length-1-i),"mini")+'</details>').join("")||"Belum ada revisi sebelumnya.");return}
  if(op==="close"){dialog.close();return}
- if(op==="export"){if(pending)await save();const r=await req("/api/export",payload({format:arg,...(sub?{citation_style:sub}:{})}));if(sub&&dialog.open)dialog.close();const href=URL.createObjectURL(await r.blob()),link=document.createElement("a");link.href=href;const title=["docx","pdf"].includes(arg)?p.methods.manuscript?.title||p.name:p.name;link.download="Litreva - "+title.replace(/[<>:"/\\|?*]/g," ").trim()+(arg==="poster"?" - poster":["docx","pdf"].includes(arg)&&p.methods.manuscript?.overrideStatus==="selection_report"?" - laporan seleksi":"")+"."+(arg==="bibtex"?"bib":arg==="csl"?"json":["latex","poster"].includes(arg)?"tex":arg);link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);return}
+ if(op==="export"){if(["docx","pdf","latex"].includes(arg)){const missing=missingStatements();if(missing.length&&!confirm("Deklarasi penulis belum lengkap:\n- "+missing.join("\n- ")+"\n\nEkspor sebagai draf yang belum siap submit?"))return;const weak=new Set(p.claims.filter(c=>c.support&&c.support.verdict!=="supported"&&p.draft.includes(c.text)).map(c=>c.text)).size;if(weak&&!confirm(weak+" kalimat dinilai AI belum didukung penuh oleh kutipannya (lihat Sintesis & klaim). Tetap ekspor?"))return}if(pending)await save();const r=await req("/api/export",payload({format:arg,...(sub?{citation_style:sub}:{})}));if(sub&&dialog.open)dialog.close();const href=URL.createObjectURL(await r.blob()),link=document.createElement("a");link.href=href;const title=["docx","pdf"].includes(arg)?p.methods.manuscript?.title||p.name:p.name;link.download="Litreva - "+title.replace(/[<>:"/\\|?*]/g," ").trim()+(arg==="poster"?" - poster":["docx","pdf"].includes(arg)&&p.methods.manuscript?.overrideStatus==="selection_report"?" - laporan seleksi":"")+"."+(arg==="bibtex"?"bib":arg==="package"?"zip":arg==="csl"?"json":["latex","poster"].includes(arg)?"tex":arg);link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);return}
 }
 document.addEventListener("click",e=>{const el=e.target.closest("[data-a]");if(el)run(()=>action(el.dataset.a,el),el)});
 document.addEventListener("click",e=>{

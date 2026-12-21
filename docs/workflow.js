@@ -1,7 +1,36 @@
 /* Project preferences, collections, and manuscript revisions. Uses the shared editor session. */
 function pdfLink(paper,page=1) {
   if (!paper?.pages?.length) return "";
-  return '<a class="btn" target="_blank" rel="noopener" href="/api/project/'+encodeURIComponent(p.id)+'/pdf/'+encodeURIComponent(paper.id)+'#page='+Math.max(1,Number(page)||1)+'">Buka PDF asli</a>';
+  return '<a class="btn" target="_blank" rel="noopener" href="'+localPdfUrl(paper,page)+'">Buka PDF asli</a>';
+}
+function localPdfUrl(paper,page=1){
+  return "/api/project/"+encodeURIComponent(p.id)+"/pdf/"+encodeURIComponent(paper.id)+"#page="+Math.max(1,Number(page)||1);
+}
+function libraryPdfActions(paper){
+  const index=p.papers.indexOf(paper);
+  const remote=typeof paper.pdf_url==="string"&&/^https?:\/\//i.test(paper.pdf_url)
+    ?'<a class="btn" target="_blank" rel="noopener noreferrer" href="'+esc(paper.pdf_url)+'">PDF di sumber</a>':"";
+  return '<div class="actions">'+(paper.pages?.length
+    ?btn("Baca PDF","library-pdf:"+index)+pdfLink(paper)
+    :(!teamState.enabled||p.access_role==="owner")&&paper.role!=="example"?btn("Cari PDF terbuka","library-retrieve:"+index):"")
+    +remote+publicationLinks(paper)+'</div>';
+}
+async function openLibraryPdf(paper){
+  const ask=paper.role!=="example"&&!paper.excluded&&!p.official_exclusions?.includes(paper.id)
+    &&!Object.hasOwn(p.methods.duplicateRecords||{},paper.id);
+  modal("Pembaca PDF",'<div class="stack"><strong>'+esc(paper.title)+'</strong><div class="actions">'+pdfLink(paper)
+    +(ask?btn("Tanya AI tentang artikel","library-ask:"+p.papers.indexOf(paper)):"")+'</div>'
+    +'<p id="library-pdf-status" role="status">Membuka PDF asli…</p>'
+    +'<details><summary>Teks yang dapat dibaca AI</summary><div class="long">'+paper.pages.map((page,i)=>
+      '<h4>Halaman '+(i+1)+'</h4><pre>'+esc(page||"Teks tidak tersedia pada halaman ini.")+'</pre>').join("")+'</div></details></div>');
+  const status=$("#library-pdf-status");
+  const response=await fetch(localPdfUrl(paper),{method:"HEAD"});
+  if(!status.isConnected)return;
+  if(!response.ok){
+    status.textContent="Berkas PDF asli belum tersedia. Teks hasil ekstraksi tetap bisa dibaca di bawah.";
+    return;
+  }
+  status.outerHTML='<iframe class="library-pdf-frame" title="PDF '+esc(paper.title)+'" src="'+localPdfUrl(paper)+'"></iframe>';
 }
 async function toolsForm() {
   if(!catalog.projects.length){
@@ -97,6 +126,19 @@ const manuscriptParts=[
   ["references","Referensi","References",["referensi","daftar pustaka","references","bibliography"]]
 ];
 
+const authorStatements=[
+  ["ethics","Persetujuan etik / Ethics approval","Nomor persetujuan, atau alasan tidak diperlukan."],
+  ["contributions","Kontribusi penulis / Author contributions","Peran tiap penulis, misalnya taksonomi CRediT."],
+  ["funding","Pendanaan / Funding","Sumber dana dan nomor hibah, atau nyatakan tanpa pendanaan."],
+  ["conflicts","Konflik kepentingan / Competing interests","Nyatakan konflik, atau bahwa tidak ada."],
+  ["data","Ketersediaan data / Data availability","Lokasi data dan kode, atau syarat aksesnya."],
+  ["ai_use","Penggunaan AI / Use of AI tools","Alat AI yang dipakai, untuk apa, dan bagaimana penulis memeriksanya."]
+];
+function missingStatements(){
+  const saved=p.methods.manuscript?.statements||{};
+  return authorStatements.filter(([key])=>!String(saved[key]||"").trim()).map(([,label])=>label);
+}
+
 function splitManuscript(draft,title){
   const aliases=new Map(manuscriptParts.flatMap(([key,,,names])=>names.map(name=>[name,key])));
   const blocks={};
@@ -175,6 +217,10 @@ function renderManuscript(){
       +' data-manuscript-meta="'+key+'" maxlength="'+limit+'" '+(editable?"":"readonly")
       +(["authors","affiliation"].includes(key)?'>'+esc(value)+'</textarea>':' value="'+esc(value)+'">')+'</label>').join("")
     +'</div><p class="muted thin">Pisahkan kata kunci dengan titik koma. Untuk beberapa afiliasi, gunakan satu institusi per baris.</p></div>'
+    +'<section class="panel stack"><h2>Deklarasi penulis</h2>'
+      +'<p class="muted">Diminta sebagian besar jurnal dan disertakan pada ekspor Word, PDF, dan LaTeX. Tulis dalam bahasa naskah.</p>'
+      +authorStatements.map(([key,label,hint])=>'<label>'+esc(label)+'<textarea rows="2" maxlength="3000" data-manuscript-statement="'+key+'" placeholder="'
+        +esc(hint)+'" '+(editable?"":"readonly")+'>'+esc(front.statements?.[key])+'</textarea></label>').join("")+'</section>'
     +(articleKind==="empirical"?'<section class="panel stack"><h2>Data penelitian primer</h2>'
       +'<label>Metode yang benar-benar digunakan<textarea data-primary-evidence="methods" maxlength="14000" rows="5" '+(editable?"":"readonly")+'>'+esc(front.primaryEvidence?.methods)+'</textarea></label>'
       +'<label>Hasil analisis dari data penelitian<textarea data-primary-evidence="results" maxlength="18000" rows="6" '+(editable?"":"readonly")+'>'+esc(front.primaryEvidence?.results)+'</textarea></label></section>':"")
@@ -239,6 +285,11 @@ function renderManuscript(){
     p.methods.manuscript={...p.methods.manuscript,[field.dataset.manuscriptMeta]:field.value};
     flag();
   };
+  for(const field of root.querySelectorAll("[data-manuscript-statement]"))field.oninput=()=>{
+    const meta=p.methods.manuscript||{};
+    p.methods.manuscript={...meta,statements:{...meta.statements,[field.dataset.manuscriptStatement]:field.value}};
+    flag();
+  };
   for(const field of inputs){
     field.oninput=()=>{
       const values=new Map(inputs.map(item=>[item.dataset.manuscriptPart,item.value.trim()]));
@@ -293,7 +344,7 @@ function bindAgenticWriter(english){
   const panel=$("#agentic-write");
   if(!panel)return;
   const form=panel.querySelector("form"), status=$("#agentic-write-status"), log=$("#agentic-write-log"), stop=$("#agentic-stop");
-  const fields=[...root.querySelectorAll("[data-manuscript-part], [data-manuscript-meta], [data-primary-evidence], #draft")];
+  const fields=[...root.querySelectorAll("[data-manuscript-part], [data-manuscript-meta], [data-manuscript-statement], [data-primary-evidence], #draft")];
   const order=["introduction","methods","results","discussion","conclusion","abstract"];
   let pause=false;
   stop.onclick=()=>{pause=true;stop.disabled=true;status.textContent="Menjeda setelah bagian ini tersimpan.";};
@@ -907,11 +958,12 @@ async function startAgentOverride(options, resume=null){
         !screeningDecision(paper,"full").vote);
       const missing=pendingReports.filter(paper=>!paper.pages?.some(text=>text?.trim()));
       if(missing.length){
-        open("library","Mencari teks lengkap","Memeriksa kecocokan DOI dan salinan terbuka di Europe PMC.");
+        open("library","Mencari teks lengkap","Memeriksa PDF indeks, PMC Cloud, Europe PMC, dan repositori terbuka.");
+        let retrievalFailures=0;
         for(const paper of missing){
           if(shouldStop())return;
           const previous=p.methods.agentic.retrieval?.[paper.id];
-          if(previous?.status==="needs_access"&&options.finalizeUnretrieved!=="on")continue;
+          if(previous?.status==="needs_access"&&previous.version===3&&options.finalizeUnretrieved!=="on")continue;
           agenticPoint(root.querySelector("h1")||root,"Mencari PDF",paper.title);
           const updated=await json("/api/retrieve-fulltext",payload({paper_id:paper.id,
             finalize_unretrieved:options.finalizeUnretrieved==="on"}));
@@ -919,6 +971,16 @@ async function startAgentOverride(options, resume=null){
           p=updated;
           const result=p.methods.agentic.retrieval[paper.id];
           overrideLog("retrieval."+result.status,paper.title,result.detail);
+          retrievalFailures=["retry","blocked_by_source"].includes(result.status)?retrievalFailures+1:0;
+          if(retrievalFailures>=3){
+            block("library","Pengambilan teks lengkap gagal berulang kali",result.detail+" Gangguan sumber tidak ditandai sebagai tidak diperoleh. Coba lagi atau unggah PDF.");
+            return;
+          }
+        }
+        const problems=missing.filter(paper=>["retry","blocked_by_source"].includes(p.methods.agentic.retrieval?.[paper.id]?.status));
+        if(problems.length){
+          block("library","Kegagalan sumber perlu diperiksa",problems.map(paper=>paper.title+" · "+p.methods.agentic.retrieval[paper.id].detail).join("; "));
+          return;
         }
         await refreshTeamDecisions();
       }
@@ -928,6 +990,15 @@ async function startAgentOverride(options, resume=null){
       if(shouldStop())return;
       flow=state();
       if(flow.awaitingFull){
+        const undated=evidencePapers().filter(paper=>publicationYearVerdict(paper)==="unclear"&&
+          screeningDecision(paper,"abstract").vote==="include"&&!screeningDecision(paper,"full").vote&&
+          paper.pages?.some(text=>text?.trim()));
+        if(undated.length){
+          block("library","Tahun publikasi perlu diverifikasi",
+            undated.length+" laporan memiliki teks lengkap tetapi tahun publikasinya belum diketahui.",
+            "Buka Pustaka untuk mengisi tahun");
+          return;
+        }
         const missing=evidencePapers().some(paper=>screeningDecision(paper,"abstract").vote==="include"&&
           !screeningDecision(paper,"full").vote&&!paper.pages?.some(Boolean));
         block(missing?"library":"screening",missing?"Teks lengkap masih tertunda":"Sebagian laporan perlu ditinjau",
@@ -939,9 +1010,11 @@ async function startAgentOverride(options, resume=null){
       }
     }
     if(!flow.reportsIncluded){
-      open("draft","Menulis laporan seleksi","Tidak ada studi yang memenuhi syarat. Naskah akan melaporkan hasil seleksi tanpa sintesis.");
+      open("draft","Menulis laporan seleksi",flow.reportsMissing
+        ?flow.reportsMissing+" laporan belum diperoleh dan kelayakannya belum dapat ditentukan."
+        :"Seleksi selesai dengan nol studi yang memenuhi kriteria. Laporan memuat hasil seleksi tanpa sintesis.");
       await $("#agentic-write form").runAgenticWriter(shouldStop,options.expandShort==="on");
-      if(!shouldStop())note("Hasil seleksi tersimpan",$("#agentic-write-status").textContent);
+      if(!shouldStop())note("NO REF · Laporan seleksi tersimpan",$("#agentic-write-status").textContent+" Buka Overview untuk meninjau protokol.");
       return;
     }
     const included=evidencePapers().filter(paper=>screeningDecision(paper,"full").vote==="include");
@@ -1057,7 +1130,7 @@ function openManuscriptTranslation(){
       const front=p.methods.manuscript||{};
       const output={target,front:{title:front.title||p.name,affiliation:front.affiliation||"",keywords:front.keywords||""},
         appraisals:structuredClone(p.methods.appraisals||[]),figures:{},labels:{
-          figures:"Figur",figure:"Figur",appraisal:"Penilaian kritis",
+          figures:"Gambar",figure:"Gambar",appraisal:"Penilaian kritis",references:"Daftar pustaka",
           "Study / Outcome":"Studi / Luaran","Instrument / Domain":"Instrumen / Domain",
           Judgement:"Keputusan","Evidence and rationale":"Bukti dan alasan"}};
       const units=[], assets=[], untranslated=[];
@@ -1151,7 +1224,7 @@ async function workflowAction(op,arg){
   else if(op==="word-style"){
     modal("Ekspor Word",'<div class="stack"><p>Pilih gaya sitasi untuk rujukan jurnal. Periksa metadata sumber dan panduan jurnal sebelum pengajuan.</p>'
       +'<div class="actions">'+btn("APA (penulis dan tahun)","export:docx:apa")
-      +btn("Vancouver (bernomor)","export:docx:vancouver")+'</div></div>');
+      +btn("Vancouver (bernomor)","export:docx:vancouver")+btn("Harvard","export:docx:harvard")+btn("IEEE","export:docx:ieee")+'</div></div>');
   }
   else if(op==="duplicates")duplicateReview();
   else if(op==="edit-excerpt")openExcerptEditor();

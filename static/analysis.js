@@ -52,7 +52,7 @@
       p.cells.filter(c=>c.paper_id===item.paper_id && c.quote===item.quote).map(c=>[c.column,c.value,c.status])];
   }
 
-  window.renderAnalysis=function renderAnalysis({p,root,save,notify}) {
+  window.renderAnalysis=function renderAnalysis({p,root,save,notify,verify}) {
     installedStyle();
     p.methods ||= {};
     const data=p.methods.analysis ||= {themes:[],reviews:[]};
@@ -68,8 +68,8 @@
       '<label>Alasan atau catatan perbedaan<textarea name="note" rows="2"></textarea></label>'+
       '<label>Penulis ringkasan'+who()+'</label><button class="btn primary" type="submit">Simpan ringkasan untuk ditinjau</button></form></section>'+
       '<section class="panel"><h2>Ringkasan tersimpan</h2><label>Tampilkan hubungan<select id="la-relation">'+options({"":"Semua hubungan",...relations},"")+'</select></label><div id="la-themes"></div></section>'+
-      '<section class="panel"><h2>Audit klaim manuskrip</h2><p class="la-meta">Pilih status setelah membaca kutipan. Identitas reviewer dipilih secara lokal.</p><label>Saring klaim<select id="la-claims-filter">'+
-      options({"":"Semua klaim",pending:"Belum dinilai",stale:"Bukti atau teks berubah",disagree:"Penilaian berbeda",...labels},"")+'</select></label><div id="la-claims"></div></section></div>';
+      '<section class="panel"><h2>Audit klaim manuskrip</h2><p class="la-meta">Pilih status setelah membaca kutipan. Identitas reviewer dipilih secara lokal.</p><p class="la-meta">Pemeriksaan AI menilai apakah kalimat bersitasi didukung kutipannya. Hasilnya saran; kalimat tanpa sitasi tidak diperiksa.</p><button type="button" class="btn" id="la-verify">Periksa dukungan dengan AI</button><label>Saring klaim<select id="la-claims-filter">'+
+      options({"":"Semua klaim",pending:"Belum dinilai",stale:"Bukti atau teks berubah",disagree:"Penilaian berbeda",ai:"Ditandai AI",...labels},"")+'</select></label><div id="la-claims"></div></section></div>';
     const query=s=>root.querySelector(s), form=query("#la-theme");
     const chosen=new Set();
     function redrawChecks(){
@@ -124,7 +124,7 @@
           p.draft=[before,theme.title+"\n"+text].filter(Boolean).join("\n\n");
           p.claims=[...claims,...theme.cells.map(c=>({text,paper_id:c.paper_id,page:c.page,quote:c.quote}))];
         },()=>{delete theme.imported_at;p.draft=before;p.claims=claims;p.history=history;},()=>{
-          notify("Ringkasan dan tautan bukti tersimpan di manuskrip.");renderAnalysis({p,root,save,notify});
+          notify("Ringkasan dan tautan bukti tersimpan di manuskrip.");renderAnalysis({p,root,save,notify,verify});
         });
       });
     }
@@ -141,8 +141,10 @@
       const filter=query("#la-claims-filter").value,container=query("#la-claims");
       container.innerHTML=claimRows.map(([text,refs],i)=>{
         const s=reviewState(text,refs);
-        if(filter==="pending" && s.latest.length || filter==="stale" && !s.issues.length || filter==="disagree"&&!s.disagree || labels[filter]&&!s.latest.some(r=>r.status===filter)) return "";
-        return '<details class="la-item"><summary>'+esc(text)+'</summary><div>'+warnings(s.issues)+(s.disagree?warnings(["Reviewer memberi penilaian berbeda. Bandingkan alasan dalam riwayat."]):"")+
+        const ai=refs.every(c=>c.support)?refs[0].support:null;
+        if(filter==="ai" && (!ai || ai.verdict==="supported")) return "";
+        if(filter==="pending" && s.latest.length || filter==="stale" && !s.issues.length || filter==="disagree"&&!s.disagree || filter!=="ai"&&labels[filter]&&!s.latest.some(r=>r.status===filter)) return "";
+        return '<details class="la-item"><summary>'+esc(text)+(ai&&ai.verdict!=="supported"?' <strong class="warn">AI: '+esc(labels[ai.verdict])+'</strong>':"")+'</summary><div>'+(ai?'<p class="la-meta">Pemeriksaan AI: '+esc(labels[ai.verdict])+'. '+esc(ai.reason)+'</p>':"")+warnings(s.issues)+(s.disagree?warnings(["Reviewer memberi penilaian berbeda. Bandingkan alasan dalam riwayat."]):"")+
           refs.map(c=>cite(p,c)).join("")+'<form data-review="'+i+'"><div class="gridopts"><label>Penilai lokal'+who()+'</label><label>Status dukungan<select required name="status"><option value="">Pilih status</option>'+options(labels,"")+'</select></label></div>'+
           '<label>Alasan berdasarkan bukti<textarea required name="reason" rows="2"></textarea></label><button class="btn" type="submit">Catat penilaian</button></form>'+
           '<div class="la-log">'+s.revisions.slice().reverse().map(r=>'<p><strong>'+esc(r.reviewer)+' · '+esc(labels[r.status])+'</strong> '+esc(r.reason)+' <span class="la-meta">('+esc(date(r.at))+')</span></p>').join("")+'</div></div></details>';
@@ -155,6 +157,9 @@
         commit(()=>data.reviews.push(r),()=>data.reviews.pop(),()=>{renderClaims();notify("Penilaian disimpan.");});
       });
     }
+    query("#la-verify").onclick=e=>{
+      if(confirm("Kirim kalimat klaim dan kutipan sumbernya ke penyedia AI untuk diperiksa?")) verify(e.currentTarget);
+    };
     query("#la-claims-filter").onchange=renderClaims;
     query("#la-relation").onchange=renderThemes;
     redrawChecks();renderThemes();renderClaims();

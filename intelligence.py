@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 import ctypes
 import sys
+import time
 from contextvars import ContextVar
 from threading import Lock
 import re
@@ -23,6 +24,7 @@ import urllib.request
 
 DEFAULT_COLUMNS = ("Desain", "Populasi", "Luaran", "Waktu ukur", "Temuan")
 CODEX_SPAWN_LOCK = Lock()
+RETRY_DELAY = 2
 FIELD_HINTS = {
     "design": (
         "desain design metode method methodology rancangan",
@@ -87,7 +89,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _provider_json(path,body,max_bytes=2_000_000):
+class TransientError(ValueError):
+    """A provider failure that may not happen again."""
+
+
+def _provider_json(path,body,max_bytes=2_000_000,timeout=300):
     endpoint=provider_value("LITREVA_AI_URL").strip().rstrip("/").removesuffix("/chat/completions")+path
     headers = {"Content-Type": "application/json"}
     key = provider_value("LITREVA_AI_KEY").strip()
@@ -96,17 +102,58 @@ def _provider_json(path,body,max_bytes=2_000_000):
     request = urllib.request.Request(endpoint, json.dumps(body).encode(), headers=headers)
     trace("provider.http.send", "Menunggu respons dari penyedia model.")
     try:
-        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=65) as response:
+        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
             payload = json.loads(response.read(max_bytes))
         trace("provider.http.receive", "Respons penyedia diterima.")
         return payload
     except urllib.error.HTTPError as ex:
-        raise ValueError(f"Penyedia AI mengembalikan HTTP {ex.code}. Periksa konfigurasi atau kuota.") from None
+        kind = TransientError if ex.code in (429,500,502,503,504) else ValueError
+        reason = ""
+        raw = b""
+        try:
+            raw = ex.read(4000)
+            if ex.code == 403 and b"1010" in raw:
+                reason = "firewall penyedia (Cloudflare error 1010) memblokir permintaan ini, bukan karena kunci salah. Minta pengelola penyedia mengizinkan Litreva, atau pakai penyedia lain."
+            detail = json.loads(raw)
+            detail = detail[0] if isinstance(detail, list) and detail else detail
+            reason = str((detail.get("error") or {}).get("message") or "")[:220] if isinstance(detail, dict) else ""
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+        raise kind(f"Penyedia AI mengembalikan HTTP {ex.code}. " + (f"Alasan dari penyedia: {reason}" if reason else "Periksa konfigurasi atau kuota.")) from None
+    except (ConnectionError,urllib.error.URLError):
+        raise TransientError("Penyedia AI tidak dapat dijangkau.") from None
     except (OSError,ValueError,TypeError):
         raise ValueError("Penyedia AI tidak dapat dijangkau atau memberikan format yang tidak valid.") from None
 
 
+def test_provider(settings):
+    """One tiny request with the given settings, to learn whether the key, URL and model work. Nothing is activated."""
+    token = provider_config.set(settings)
+    started = time.monotonic()
+    try:
+        if not provider_info()["configured"]:
+            raise ValueError("URL atau nama model belum valid.")
+        parsed = _provider_json("/chat/completions", {"model": settings["LITREVA_AI_MODEL"], "max_tokens": 8,
+                                "messages": [{"role": "user", "content": "Reply with: ok"}]}, 200_000, 25)
+        choice = (parsed.get("choices") or [{}])[0]
+        if not isinstance(choice.get("message"), dict) and not choice.get("text"):
+            raise ValueError("Penyedia menjawab, tetapi formatnya bukan chat completions.")
+        return {"ok": True, "ms": int((time.monotonic() - started) * 1000)}
+    finally:
+        provider_config.reset(token)
+
+
 def _ask(instruction, material, *, image=None, model=None):
+    try:
+        return _ask_once(instruction,material,image=image,model=model)
+    except TransientError:
+        # One retry. Timeouts and rejected requests are not repeated.
+        trace("model.retry", "Permintaan AI gagal sementara. Mencoba sekali lagi.")
+        time.sleep(RETRY_DELAY)
+        return _ask_once(instruction,material,image=image,model=model)
+
+
+def _ask_once(instruction, material, *, image=None, model=None):
     info = provider_info()
     trace("model.prepare", "Menyiapkan instruksi dan konteks untuk model.")
     if provider_value("LITREVA_AI_KIND") == "codex":
@@ -135,7 +182,7 @@ def _ask(instruction, material, *, image=None, model=None):
         trace("model.json.valid", "Respons model lolos pemeriksaan format JSON.")
         return obj
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-        raise ValueError("Jawaban penyedia AI gagal diterima atau formatnya tidak sesuai. Coba lagi.") from None
+        raise TransientError("Jawaban penyedia AI gagal diterima atau formatnya tidak sesuai. Coba lagi.") from None
 
 
 def _ask_codex(instruction, material):
@@ -179,7 +226,7 @@ def _ask_codex(instruction, material):
                 raise ValueError()
             return response
         except (OSError,ValueError):
-            raise ValueError("Jawaban Codex tidak berbentuk JSON yang diharapkan. Coba lagi.") from None
+            raise TransientError("Jawaban Codex tidak berbentuk JSON yang diharapkan. Coba lagi.") from None
 
 
 def _terms(text):
@@ -697,7 +744,107 @@ def empty_screening_draft(project, counts):
             "claims":[],"source":"local"}
 
 
-def draft(project, consent=False, *, agentic_live=False):
+class RejectedDraft(ValueError):
+    """The provider answered, but the manuscript failed an evidence check."""
+
+
+SUPPORT_VERDICTS = ("supported", "partial", "unsupported")
+EVIDENCE_BUDGET = 90_000
+
+
+def evidence_rows(cells, budget):
+    """Evidence for one writing request, shared fairly so late studies are not dropped.
+
+    One row per study is taken in turn. When even that does not fit, long values and
+    quotes are shortened for the writer; stored claims keep the full quote.
+    """
+    queues = {}
+    for i, cell in enumerate(cells):
+        queues.setdefault(cell["paper_id"], []).append(
+            {"id": i, "title": cell["title"], "field": cell["column"], "value": cell["value"], "quote": cell["quote"]})
+    size = lambda row: len(json.dumps(row, ensure_ascii=False))
+    ordered = [queue[depth] for depth in range(max(map(len, queues.values()), default=0))
+               for queue in queues.values() if depth < len(queue)]
+    share = budget // max(1, len(queues))
+    crowded = sum(map(size, ordered)) > budget
+    for row in ordered[:len(queues)]:
+        if crowded and size(row) > share:
+            room = max(60, (share - 120) // 3)
+            row["title"], row["value"], row["quote"] = row["title"][:room], row["value"][:room], row["quote"][:room]
+    rows, used = [], 0
+    for row in ordered:
+        if used + size(row) <= budget:
+            rows.append(row)
+            used += size(row)
+    return sorted(rows, key=lambda row: row["id"])
+
+
+def claim_key(claim):
+    return (claim.get("text"), claim.get("paper_id"), claim.get("quote"), claim.get("page"))
+
+
+def pending_claims(project):
+    """Claim rows of draft sentences that have no AI support verdict yet."""
+    draft_text = project.get("draft") or ""
+    live = [c for c in project.get("claims") or []
+            if c.get("text") and c.get("quote") and not c.get("stale") and c["text"] in draft_text]
+    waiting = {c["text"] for c in live if not c.get("support")}
+    return [c for c in live if c["text"] in waiting]
+
+
+def _numbers(text):
+    return {n.replace(",", ".") for n in re.findall(r"\d+(?:[.,]\d+)*", text)}
+
+
+def verify_claims(claims):
+    """Second pass: does each sentence follow from its quotes? Adds claim["support"]."""
+    groups = {}
+    for claim in claims:
+        groups.setdefault(claim["text"], []).append(claim)
+    queue, batches, size = [], [], 0
+    for text, rows in groups.items():
+        item = {"sentence": re.sub(r"\s*\[[\d,\s]+\]", "", text),
+                "quotes": list(dict.fromkeys(str(row["quote"])[:4000] for row in rows))}
+        length = len(json.dumps(item, ensure_ascii=False))
+        if queue and (len(queue) >= 15 or size + length > 40_000):
+            batches.append(queue)
+            queue, size = [], 0
+        queue.append((item, rows))
+        size += length
+    if queue:
+        batches.append(queue)
+    for batch in batches:
+        answer = _ask("Check each manuscript sentence against its own quotes only, without outside knowledge. "
+                      "Verdict 'supported': every factual element (numbers, direction, population, comparison, causal strength) "
+                      "follows from the quotes. 'partial': only part follows, or the sentence is stronger or broader than the quotes. "
+                      "'unsupported': the quotes do not establish it or contradict it. When unsure, do not answer 'supported'. "
+                      'Return {"results":[{"id":0,"verdict":"supported","reason":"short reason in the language of the sentence"}]}.',
+                      {"claim_checks": [{"id": i, **item} for i, (item, _) in enumerate(batch)]})
+        results = answer.get("results")
+        for result in results if isinstance(results, list) else []:
+            if not isinstance(result, dict):
+                continue
+            ident, verdict = result.get("id"), result.get("verdict")
+            if type(ident) is not int or not 0 <= ident < len(batch) or verdict not in SUPPORT_VERDICTS:
+                continue
+            item, rows = batch[ident]
+            reason = str(result.get("reason") or "").strip()[:400]
+            missing = _numbers(item["sentence"]) - _numbers(" ".join(item["quotes"]))
+            if verdict == "supported" and missing:
+                verdict = "partial"
+                reason = "Angka tidak ada dalam kutipan: " + ", ".join(sorted(missing))
+            for row in rows:
+                row["support"] = {"verdict": verdict, "reason": reason, "model": provider_info()["model"]}
+
+
+def draft(project, consent=False, *, agentic_live=False, note=""):
+    try:
+        return _draft(project,consent,agentic_live=agentic_live,note=note)
+    except RejectedDraft:
+        trace("evidence.manuscript.retry", "Usulan naskah ditolak pemeriksaan. Meminta ulang sekali.")
+        return _draft(project,consent,agentic_live=agentic_live,note=note)
+
+def _draft(project, consent=False, *, agentic_live=False, note=""):
     if (project.get("methods",{}).get("generation") or {}).get("kind")=="bibliometric":
         return bibliometric_draft(project,consent)
     papers, cells = _valid_cells(project)
@@ -724,14 +871,7 @@ def draft(project, consent=False, *, agentic_live=False):
         return cited
 
     if consent is True:
-        budget = 45_000
-        rows = []
-        for i, cell in enumerate(cells):
-            row = {"id": i, "title": cell["title"], "field": cell["column"], "value": cell["value"], "quote": cell["quote"]}
-            size = len(json.dumps(row, ensure_ascii=False))
-            if size <= budget:
-                rows.append(row)
-                budget -= size
+        rows = evidence_rows(cells, EVIDENCE_BUDGET)
         if not rows and not primary:
             raise ValueError("Kutipan terlalu panjang untuk batas penyedia. Perpendek pilihan bukti dan coba lagi.")
         analysis=methods.get("meta") or {}
@@ -741,11 +881,17 @@ def draft(project, consent=False, *, agentic_live=False):
             internal[-1]={"id":-1,"source":"Author-supplied primary evidence",
                           "methods":str(primary.get("methods") or "")[:14000],"results":str(primary.get("results") or "")[:18000]}
         synthesis=methods.get("synthesisDecision") or {}
-        if search_log or analysis.get("result") or synthesis.get("reason"):
+        import manuscript
+        agreed=manuscript.agreement(project)
+        graded=manuscript.certainty(project)[0]
+        if search_log or analysis.get("result") or synthesis.get("reason") or agreed or graded:
             summary=(analysis.get("result") or {}).get("summary") or {}
             internal[-2]={"id":-2,"source":"Recorded project procedures and analyses","search_log":search_log,
                           "pooling":{k:summary.get(k) for k in ("effect","lo","hi","i2","tau2") if k in summary},
                           "model":analysis.get("model"),"outcome":analysis.get("outcome"),
+                          **({"pooling_diagnostics":analysis["result"]["extra"]} if (analysis.get("result") or {}).get("extra") else {}),
+                          **({"reviewer_agreement":agreed} if agreed else {}),
+                          **({"grade_certainty_rated_by_authors":graded} if graded else {}),
                           "narrative_synthesis_reason":synthesis.get("reason") if not analysis.get("result") else None}
         allowed = {r["id"] for r in rows} | set(internal)
         obj = _ask("Compose the requested academic manuscript or section in the requested language. Preserve the ordered headings exactly. Use only supplied evidence, with cautious comparisons; distinguish heterogeneous outcomes. Respect writing preferences where compatible with the evidence and actual search log. Never invent methods, original data, statistics or references. Follow the supplied word ranges and article reporting profile. Develop multi-paragraph sections without padding. Return {sections:[{heading:string,sentences:[{text:string,evidence_ids:[integer,...],paragraph_break:boolean}]}]}. Each factual sentence must be supported by supplied evidence IDs; IDs below zero identify author data or project records, not literature citations. Never infer a method from its absence in the log. Omit unsupported claims and return fewer words when evidence is insufficient. Use an empty sentences array when a heading cannot be supported.", {"question": question, "article_type":article_type,
@@ -754,26 +900,27 @@ def draft(project, consent=False, *, agentic_live=False):
             "section_targets":{heading:fullpaper_spec(heading) for heading in headings},
             "language": "English" if english else "Indonesian", "headings": headings,
             "evidence": rows+list(internal.values()),
+            **({"revision_instruction": note} if note else {}),
             **({"continuity_context": (project.get("draft") or "")[-16000:],
                 "section_guidance":"Keep the abstract structured and under 300 words. Match study terminology to the existing manuscript. "
                 "Treat continuity context as background only. Cite extracted evidence for factual claims. Do not assume registration or declarations."}
                if agentic_live else {})})
         sections = obj.get("sections")
         if not isinstance(sections, list) or any(not isinstance(s, dict) for s in sections) or [s.get("heading") for s in sections] != headings:
-            raise ValueError("Susunan bagian dari penyedia AI berbeda dari kerangka. Draf lama tetap tersimpan.")
+            raise RejectedDraft("Susunan bagian dari penyedia AI berbeda dari kerangka. Draf lama tetap tersimpan.")
         for section in sections:
             paragraphs = [[]]
             abstract=section["heading"].casefold() in {"abstract","abstrak"}
             sentences = section.get("sentences")
             if not isinstance(sentences, list):
-                raise ValueError("Format klaim dari penyedia tidak dapat diperiksa.")
+                raise RejectedDraft("Format klaim dari penyedia tidak dapat diperiksa.")
             for sentence in sentences:
                 if not isinstance(sentence, dict):
-                    raise ValueError("Format klaim dari penyedia tidak dapat diperiksa.")
+                    raise RejectedDraft("Format klaim dari penyedia tidak dapat diperiksa.")
                 ids, text = sentence.get("evidence_ids"), sentence.get("text")
                 if (not isinstance(text, str) or not text.strip() or not isinstance(ids, list) or not ids
                         or any(type(i) is not int or i not in allowed for i in ids)):
-                    raise ValueError("Usulan AI memuat klaim tanpa rujukan bukti yang valid.")
+                    raise RejectedDraft("Usulan AI memuat klaim tanpa rujukan bukti yang valid.")
                 source_ids=[i for i in dict.fromkeys(ids) if i>=0]
                 refs = sorted({numbers[cells[i]["paper_id"]] for i in source_ids})
                 cited = text.strip() + (" [" + ", ".join(map(str, refs)) + "]" if refs and not abstract else "")
@@ -786,17 +933,17 @@ def draft(project, consent=False, *, agentic_live=False):
                 paragraphs[-1].append(cited)
             content="\n\n".join(" ".join(paragraph) for paragraph in paragraphs if paragraph)
             if abstract and len(content.split())>fullpaper_spec(section["heading"])["maximum"]:
-                raise ValueError("Abstrak melampaui target 250 kata. Draf lama tetap tersimpan.")
+                raise RejectedDraft("Abstrak melampaui target 250 kata. Draf lama tetap tersimpan.")
             blocks.append(section["heading"] + "\n" + (content or ("Evidence needed." if english else "Perlu bukti tambahan.")))
         if not claims and not internal:
-            raise ValueError("Penyedia tidak menghasilkan klaim yang dapat diperiksa.")
+            raise RejectedDraft("Penyedia tidak menghasilkan klaim yang dapat diperiksa.")
     else:
         groups = {}
         for cell in cells:
             groups.setdefault(cell["column"], []).append(cell)
         summary = (f"This manuscript examines the question “{question}”. Its current evidence matrix covers {len(numbers)} publications and {len(groups)} extraction fields."
                    if english else f"Naskah ini membahas pertanyaan “{question}”. Matriks bukti saat ini mencakup {len(numbers)} publikasi dan {len(groups)} kolom ekstraksi.")
-        methods = ("The material is drawn from the project library. Findings were organized by extraction field and linked to source passages."
+        method_text = ("The material is drawn from the project library. Findings were organized by extraction field and linked to source passages."
                    if english else "Bahan tinjauan berasal dari pustaka proyek. Temuan disusun menurut kolom ekstraksi dan ditautkan ke bagian sumber terkait.")
         limit = ("The available material reflects the selected project library. Differences in design, timing and population require review before combining results."
                  if english else "Bukti yang tersedia mengikuti cakupan pustaka proyek. Perbedaan desain, waktu pengukuran, dan populasi perlu diperiksa sebelum menggabungkan hasil.")
@@ -821,7 +968,7 @@ def draft(project, consent=False, *, agentic_live=False):
             if re.search(r"hasil|temuan|sintesis|finding|result|synthesis", label) and not assigned:
                 content, assigned = synthesis, True
             elif re.search(r"method|metode|telusur|search", label):
-                content = methods
+                content = method_text
             elif re.search(r"keterbatasan|limitation|discussion|pembahasan", label):
                 content = limit
             elif re.search(r"abstract|abstrak|intro|pendahuluan", label):
@@ -867,6 +1014,13 @@ def draft(project, consent=False, *, agentic_live=False):
             blocks[section] += (f"\n\n{label} — {meta['outcome']} ({model}, n={len(result['rows'])}): "
                                 f"{measure} {summary['effect']:.4g}, {interval} {summary['lo']:.4g}–{summary['hi']:.4g}, "
                                 f"I² {summary['i2']:.1f}%.")
+            extra = result.get("extra") or {}
+            if extra.get("hartung_knapp"):
+                name = "Hartung–Knapp 95% CI" if english else "IK 95% Hartung–Knapp"
+                blocks[section] += f" {name} {extra['hartung_knapp']['lo']:.4g}–{extra['hartung_knapp']['hi']:.4g}."
+            if extra.get("prediction"):
+                name = "95% prediction interval" if english else "Interval prediksi 95%"
+                blocks[section] += f" {name} {extra['prediction']['lo']:.4g}–{extra['prediction']['hi']:.4g}."
     references = []
     for pid, num in numbers.items():
         if not any(c["paper_id"] == pid for c in claims):

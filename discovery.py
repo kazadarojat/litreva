@@ -181,7 +181,7 @@ def citation_snapshot(paper, source):
     return paper
 
 
-def explore(doi, alex_id, relation, page=0):
+def explore(doi, alex_id, relation, page=0, *, credential=""):
     if relation not in ("references","citing","related") or type(page) is not int or not 0 <= page <= 20:
         raise ValueError("Pilih hubungan dan halaman yang valid.")
     doi = library._doi(doi)
@@ -189,7 +189,7 @@ def explore(doi, alex_id, relation, page=0):
     work = re.fullmatch(r"W[0-9]+",alex_id)
     if not doi and not work:
         raise ValueError("Artikel awal memerlukan DOI atau ID OpenAlex.")
-    key = os.getenv("OPENALEX_API_KEY")
+    key = credential or os.getenv("OPENALEX_API_KEY")
     args = {"api_key":key} if key else {}
     base = "https://api.openalex.org/works"
     identifier = work.group() if work else "https://doi.org/"+doi
@@ -319,6 +319,36 @@ def fill_missing_abstracts(papers):
                 missing[doi].update(abstract=abstract,abstract_source="Europe PMC")
 
 
+def complete_paper_metadata(paper):
+    """Fill missing metadata only when an index record can be matched reliably."""
+    doi=library._doi(paper.get("doi"))
+    if not doi:
+        title=library._clean(paper.get("title"))
+        year=library._year(paper.get("year"))
+        if not title or not year or not paper.get("authors"):
+            return paper
+        query=title.replace('"'," ")
+        response=get("https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+                     {"query":f'TITLE:"{query}"',"format":"json","resultType":"core","pageSize":10},timeout=6)
+        normalize=lambda value: re.sub(r"[^\w]+","",str(value or "").casefold())
+        authors=set(normalize(word) for word in re.findall(r"[^\W\d_]{3,}",paper["authors"]) if len(word)>=3)
+        matches=[row for row in response.get("resultList",{}).get("result",[])
+                 if normalize(row.get("title"))==normalize(title)
+                 and library._year(row.get("pubYear"))==year
+                 and authors.intersection(normalize(word) for word in re.findall(r"[^\W\d_]{3,}",row.get("authorString") or ""))
+                 and library._doi(row.get("doi"))]
+        dois={library._doi(row["doi"]) for row in matches}
+        if len(dois)==1:
+            doi=dois.pop()
+            paper["doi"]=doi
+            abstract=library._plain(matches[0].get("abstractText"))
+            if abstract and not paper.get("abstract"):
+                paper.update(abstract=abstract,abstract_source="Europe PMC")
+    if doi and not paper.get("abstract"):
+        fill_missing_abstracts([paper])
+    return paper
+
+
 def search(query, sources, start=None, end=None, page=0, *, scopus_credentials=("", ""), wos_key="", fields=None, cursor=None,
            style="", semantic_key="", openalex_key="", enrich_abstracts=False):
     query = query.strip()
@@ -356,7 +386,7 @@ def search(query, sources, start=None, end=None, page=0, *, scopus_credentials=(
             "OpenAlex":lambda:openalex(query,start,end,page,fields) if fields else openalex(query,start,end,page),
             "PubMed":lambda:pubmed(pub_query if fields else query,start,end,page),
             "Europe PMC":lambda:europe(europe_query if fields else query,start,end,page),
-            "Semantic Scholar":lambda:semantic(query,start,end,page),
+            "Semantic Scholar":lambda:semantic(query,start,end,page,credential=semantic_key),
             "Scopus":lambda:scopus(scopus_query if fields else query,start,end,page,scopus_credentials),
             "Web of Science":lambda:web_of_science(wos_query if fields else query,start,end,page,wos_key),
             "ClinicalTrials.gov":lambda:clinical_trials(query,cursor)}

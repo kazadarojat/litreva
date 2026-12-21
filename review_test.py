@@ -18,6 +18,10 @@ import plagcheck
 
 
 class ReviewTests(unittest.TestCase):
+    def setUp(self):
+        library._retrieval_json.cache_clear()
+        self.addCleanup(library._retrieval_json.cache_clear)
+
     def test_meta_matches_inverse_variance_reference(self):
         rows=[{"label":"A","effect":1,"se":1},{"label":"B","effect":3,"se":2}]
         fixed=review_tools.meta(rows,"fixed","MD")["summary"]
@@ -77,7 +81,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(request.call_args.args[1]["q"],"(TI=(writing)) AND PY=(2020-2025)")
         self.assertEqual(request.call_args.args[2],{"X-ApiKey":"test"})
 
-    def test_pdf_retrieval_tries_pmc_when_europe_pmc_has_no_match(self):
+    def test_pdf_retrieval_prefers_pmc_cloud_before_slow_catalog(self):
         paper=library._paper("Artikel",doi="10.1234/target")
         parsed={**paper,"pages":["Isi artikel"]}
         raw=b"%PDF-1.4\nfixture"
@@ -85,9 +89,9 @@ class ReviewTests(unittest.TestCase):
               patch.object(library,"pmc_open_pdf",return_value=("https://ftp.ncbi.nlm.nih.gov/pub/pmc/test.pdf",raw)) as fallback,
               patch.object(library,"ingest",return_value=[parsed])):
             status,document,data=library.retrieve_open_pdf(paper)
-        fallback.assert_called_once_with(paper["doi"],"")
+        fallback.assert_called_once_with(paper["doi"])
         self.assertEqual((status["status"],status["provider"]),("retrieved","PubMed Central"))
-        self.assertEqual(status["attempts"],[{"provider":"Europe PMC","result":"not_found"}])
+        self.assertEqual(status["attempts"],[])
         self.assertEqual((document,data),(parsed,raw))
         self.assertFalse(library._open_pdf_url("https://127.0.0.1/test.pdf"))
         self.assertFalse(library._open_pdf_url("https://real.mtak.hu.example.org/test.pdf"))
@@ -100,6 +104,7 @@ class ReviewTests(unittest.TestCase):
         parsed={**paper,"doi":"10.1234/target","pages":["Isi artikel"]}
         with (patch.object(library.urllib.request,"urlopen",return_value=BytesIO(json.dumps(record).encode())) as lookup,
               patch.object(library,"_open_pdf_bytes",return_value=b"%PDF-1.4"),
+              patch.object(library,"pmc_open_pdf",return_value=(None,None)),
               patch.object(library,"ingest",return_value=[parsed])):
             status,_,_=library.retrieve_open_pdf(paper)
         self.assertEqual(status["status"],"retrieved")
@@ -113,6 +118,104 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(status["status"],"needs_access")
         self.assertIsNone(document)
         self.assertIsNone(data)
+
+    def test_pmc_cloud_prefers_published_version_and_validates_doi(self):
+        listing = b'''<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+            <IsTruncated>false</IsTruncated>
+            <CommonPrefixes><Prefix>PMC123456.1/</Prefix></CommonPrefixes>
+            <CommonPrefixes><Prefix>PMC123456.2/</Prefix></CommonPrefixes>
+            <CommonPrefixes><Prefix>PMC123456.3/</Prefix></CommonPrefixes>
+            <CommonPrefixes><Prefix>PMC123456.evil/</Prefix></CommonPrefixes>
+            </ListBucketResult>'''
+        def metadata(url):
+            version = int(url.rsplit("/", 1)[-1].split(".")[1])
+            return {"pmcid": "PMC123456", "doi": "10.1234/other" if version == 3 else "10.1234/target",
+                    "is_manuscript": version == 2, "pdf_url": "s3://pmc-oa-opendata/file.pdf"}
+        with (patch.object(library.urllib.request, "urlopen", return_value=BytesIO(listing)) as lookup,
+              patch.object(library, "_retrieval_json", side_effect=metadata),
+              patch.object(library, "_open_pdf_bytes", return_value=b"%PDF-1.4") as download):
+            url, raw = library.pmc_open_pdf("10.1234/target", "PMC123456")
+        self.assertEqual(url, library.PMC_BUCKET + "PMC123456.1/PMC123456.1.pdf")
+        self.assertEqual(raw, b"%PDF-1.4")
+        self.assertEqual(download.call_count, 1)
+        self.assertEqual(lookup.call_args.kwargs["timeout"], 30)
+        self.assertIn("delimiter=%2F", lookup.call_args.args[0])
+
+    def test_pmc_uses_current_id_converter_and_validates_identifier(self):
+        records = {"records": [{"doi": "10.1234/target", "pmcid": "PMC123456"}]}
+        listing = b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>'
+        with (patch.object(library, "_retrieval_json", return_value=records) as convert,
+              patch.object(library.urllib.request, "urlopen", return_value=BytesIO(listing))):
+            self.assertEqual(library.pmc_open_pdf("10.1234/target"), (None, None))
+        self.assertTrue(convert.call_args.args[0].startswith("https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?"))
+        with self.assertRaises(ValueError):
+            library.pmc_open_pdf("10.1234/target", "PMC123456/../../")
+
+    def test_pdf_errors_distinguish_source_blocks_timeouts_and_missing_files(self):
+        paper = library._paper("Article", doi="10.1234/target", pdf_url="https://www.mdpi.com/test.pdf")
+        for code, expected in ((403, "blocked_by_source"), (401, "blocked_by_source"), (404, "needs_access"),
+                               (429, "retry"), (503, "retry")):
+            error = library.urllib.error.HTTPError(paper["pdf_url"], code, "test", {}, None)
+            with (patch.object(library, "_open_pdf_bytes", side_effect=error),
+                  patch.object(library, "_retrieval_json", return_value={}),
+                  patch.object(library, "pmc_open_pdf", return_value=(None, None))):
+                status, parsed, raw = library.retrieve_open_pdf(paper)
+            self.assertEqual(status["status"], expected)
+            self.assertIn(f"HTTP {code}", status["detail"])
+            self.assertIsNone(parsed)
+            self.assertIsNone(raw)
+
+    def test_openalex_without_key_tries_all_open_locations(self):
+        paper = library._paper("Article", doi="10.1234/target")
+        good = "https://www.mdpi.com/good.pdf"
+        def lookup(url):
+            if "openalex.org" in url:
+                self.assertNotIn("api_key", url)
+                return {"doi": paper["doi"], "best_oa_location": {"is_oa": True, "pdf_url": "https://evil.example/x.pdf"},
+                        "locations": [{"is_oa": True, "pdf_url": "https://www.mdpi.com/bad.pdf"},
+                                      {"is_oa": True, "pdf_url": good}]}
+            return {}
+        with (patch.dict(os.environ, {"OPENALEX_API_KEY": ""}),
+              patch.object(library, "_retrieval_json", side_effect=lookup),
+              patch.object(library, "pmc_open_pdf", return_value=(None, None)),
+              patch.object(library, "_open_pdf_bytes", side_effect=[ValueError("Not PDF"), b"%PDF-1.4"]) as download,
+              patch.object(library, "ingest", return_value=[{**paper, "pages": ["Full text"]}])):
+            status, _, _ = library.retrieve_open_pdf(paper)
+        self.assertEqual((status["status"], status["provider"], status["url"]), ("retrieved", "OpenAlex", good))
+        self.assertEqual(download.call_count, 2)
+
+    def test_unpaywall_uses_configured_email_and_verifies_pdf_identity(self):
+        paper = library._paper("Article", doi="10.1234/target")
+        def lookup(url):
+            if "unpaywall.org" in url:
+                self.assertIn("email=research%40example.org", url)
+                return {"doi": paper["doi"], "best_oa_location": {"url_for_pdf": "https://www.mdpi.com/test.pdf"}}
+            return {}
+        with (patch.dict(os.environ, {"LITREVA_UNPAYWALL_EMAIL": "research@example.org"}),
+              patch.object(library, "_retrieval_json", side_effect=lookup),
+              patch.object(library, "pmc_open_pdf", return_value=(None, None)),
+              patch.object(library, "_open_pdf_bytes", return_value=b"%PDF-1.4"),
+              patch.object(library, "ingest", return_value=[{**paper, "pages": ["Full text"]}])):
+            status, _, _ = library.retrieve_open_pdf(paper)
+        self.assertEqual((status["status"], status["provider"]), ("retrieved", "Unpaywall"))
+
+    def test_catalog_success_is_cached_but_failures_are_not(self):
+        url = "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=test"
+        with patch.object(library.urllib.request, "urlopen", side_effect=[TimeoutError(), BytesIO(b'{"resultList":{}}')]) as get:
+            with self.assertRaises(TimeoutError):
+                library._retrieval_json(url)
+            self.assertEqual(library._retrieval_json(url), {"resultList": {}})
+            self.assertEqual(library._retrieval_json(url), {"resultList": {}})
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args.kwargs["timeout"], 30)
+
+    def test_pdf_allowlist_and_redirects_reject_untrusted_destinations(self):
+        for url in ("https://127.0.0.1/a.pdf", "https://www.mdpi.com.evil.org/a.pdf", "https://user:pass@www.mdpi.com/a.pdf",
+                    "https://www.mdpi.com:8080/a.pdf", "http://www.mdpi.com/a.pdf"):
+            self.assertFalse(library._open_pdf_url(url))
+            with self.assertRaises(ValueError):
+                library._OpenPdfRedirect().redirect_request(None, None, 302, "", {}, url)
+        self.assertTrue(library._open_pdf_url(library.PMC_BUCKET + "PMC123456.1/PMC123456.1.pdf"))
 
     def test_publication_year_filter_uses_fixed_inclusive_bounds(self):
         years=generation.publication_year_range({"from":2022,"to":2026})
@@ -548,6 +651,9 @@ class ReviewTests(unittest.TestCase):
         provider={"configured":True,"model":"mock"}
 
         def manuscript(_instruction, material):
+            if "passages" in material:
+                quote=material["passages"][0]["text"]
+                return {"status":"found","value":quote,"passage_id":0,"quote":quote}
             self.assertEqual(material["target_journal"],"Jurnal tujuan")
             ids=[row["id"] for row in material["evidence"]]
             return {"sections":[{"heading":heading,"sentences":[{"text":"Studi menilai pembelajaran bahasa.",

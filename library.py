@@ -16,6 +16,8 @@ import subprocess
 import tempfile
 import os
 from pathlib import PurePath
+from functools import lru_cache
+import xml.etree.ElementTree as ET
 
 
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/[^\s<>\"\\]+", re.I)
@@ -380,12 +382,30 @@ def _bibtex(text, filename, digest):
     return records
 
 
-PDF_RETRIEVAL_VERSION = 2
+PDF_RETRIEVAL_VERSION = 3
+PDF_TIMEOUT = 30
+PMC_BUCKET = "https://pmc-oa-opendata.s3.amazonaws.com/"
 OPEN_PDF_HOSTS = {
-    "europepmc.org","www.ebi.ac.uk","pmc.ncbi.nlm.nih.gov","ftp.ncbi.nlm.nih.gov",
-    "real.mtak.hu","journals.plos.org","arxiv.org","export.arxiv.org","zenodo.org",
-    "osf.io",
+    "europepmc.org", "www.ebi.ac.uk", "pmc.ncbi.nlm.nih.gov", "ftp.ncbi.nlm.nih.gov",
+    "pmc-oa-opendata.s3.amazonaws.com", "real.mtak.hu", "journals.plos.org",
+    "arxiv.org", "export.arxiv.org", "zenodo.org", "osf.io",
+    "onlinelibrary.wiley.com", "api.onlinelibrary.wiley.com", "www.mdpi.com", "mdpi.com",
+    "mdpi-res.com", "www.frontiersin.org", "public-pages-files-2025.frontiersin.org",
+    "link.springer.com", "bmccancer.biomedcentral.com", "bmcmedicine.biomedcentral.com",
+    "www.nature.com", "www.dovepress.com", "www.cureus.com",
 }
+
+
+@lru_cache(maxsize=512)
+def _retrieval_json(url):
+    with urllib.request.urlopen(url, timeout=PDF_TIMEOUT) as response:
+        raw = response.read(2_000_001)
+    if len(raw) > 2_000_000:
+        raise ValueError("Respons metadata terlalu besar.")
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("Respons metadata tidak valid.")
+    return value
 
 
 def _open_pdf_url(url):
@@ -407,33 +427,53 @@ class _OpenPdfRedirect(urllib.request.HTTPRedirectHandler):
 def _open_pdf_bytes(url):
     if not _open_pdf_url(url):
         raise ValueError("Repositori PDF perlu dibuka melalui tautan sumber.")
-    with urllib.request.build_opener(_OpenPdfRedirect()).open(url,timeout=10) as response:
+    with urllib.request.build_opener(_OpenPdfRedirect()).open(url,timeout=PDF_TIMEOUT) as response:
         return response.read(MAX_UPLOAD+1)
 
 
 def pmc_open_pdf(doi, pmcid=""):
-    import xml.etree.ElementTree as ET
-
+    doi = _doi(doi)
     if not pmcid:
-        args=urllib.parse.urlencode({"ids":doi,"format":"json","idtype":"doi","tool":"litreva"})
-        with urllib.request.urlopen("https://www.ncbi.nlm.nih.gov/pmc/utils/idconv/v1.0/?"+args,timeout=10) as response:
-            match=next((row for row in json.loads(response.read(500_000)).get("records",[])
-                        if _doi(row.get("doi") or "")==doi and re.fullmatch(r"PMC[0-9]+",row.get("pmcid") or "")),None)
+        args = urllib.parse.urlencode({"ids": doi, "format": "json", "idtype": "doi", "tool": "litreva"})
+        result = _retrieval_json("https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?" + args)
+        match = next((row for row in result.get("records", []) if _doi(row.get("doi")) == doi
+                      and re.fullmatch(r"PMC[0-9]+", row.get("pmcid") or "")), None)
         if not match:
-            return None,None
-        pmcid=match["pmcid"]
-    endpoint="https://www.ncbi.nlm.nih.gov/pmc/utils/oa/oa.fcgi?id="+pmcid+"&format=pdf"
-    with urllib.request.urlopen(endpoint,timeout=10) as response:
+            return None, None
+        pmcid = match["pmcid"]
+    if not re.fullmatch(r"PMC[0-9]+", pmcid):
+        raise ValueError("Identitas PMC tidak valid.")
+    query = urllib.parse.urlencode({"list-type": 2, "prefix": pmcid + ".", "delimiter": "/", "max-keys": 1000})
+    with urllib.request.urlopen(PMC_BUCKET + "?" + query, timeout=PDF_TIMEOUT) as response:
+        raw = response.read(500_001)
+    if len(raw) > 500_000:
+        raise ValueError("Daftar versi PMC terlalu besar.")
+    try:
+        resource = ET.fromstring(raw)
+    except ET.ParseError as error:
+        raise ValueError("Respons PMC tidak valid.") from error
+    ns = {"s": "http://s3.amazonaws.com/doc/2006-03-01/"}
+    if resource.findtext("s:IsTruncated", namespaces=ns) == "true":
+        raise ValueError("Daftar versi PMC belum lengkap.")
+    versions = []
+    for entry in resource.findall("s:CommonPrefixes/s:Prefix", ns):
+        match = re.fullmatch(re.escape(pmcid) + r"\.([1-9][0-9]*)/", entry.text or "")
+        if match:
+            version = pmcid + "." + match[1]
+            metadata = _retrieval_json(PMC_BUCKET + version + "/" + version + ".json")
+            if metadata.get("pmcid") != pmcid or (doi and _doi(metadata.get("doi")) != doi):
+                continue
+            if metadata.get("pdf_url"):
+                versions.append((metadata.get("is_manuscript") not in (True, "yes"), int(match[1]), version))
+    # PMC versions may represent author manuscripts; prefer the published version.
+    for _, _, version in sorted(versions, reverse=True):
+        url = PMC_BUCKET + version + "/" + version + ".pdf"
         try:
-            resource=ET.fromstring(response.read(500_000))
-        except ET.ParseError as error:
-            raise ValueError("Respons PMC tidak valid.") from error
-    for link in resource.findall(".//link"):
-        parsed=urllib.parse.urlsplit(link.get("href",""))
-        if link.get("format")=="pdf" and parsed.hostname=="ftp.ncbi.nlm.nih.gov" and parsed.path.startswith("/pub/pmc/"):
-            url="https://ftp.ncbi.nlm.nih.gov"+parsed.path
-            return url,_open_pdf_bytes(url)
-    return None,None
+            return url, _open_pdf_bytes(url)
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+    return None, None
 
 
 def retrieve_open_pdf(paper,openalex_key=""):
@@ -451,6 +491,8 @@ def retrieve_open_pdf(paper,openalex_key=""):
         if not raw.startswith(b"%PDF-") or len(raw)>MAX_UPLOAD:
             raise ValueError("Sumber tidak mengirim PDF yang dapat diimpor.")
         parsed=ingest("fulltext.pdf",raw)[0]
+        if not any(str(page or "").strip() for page in parsed.get("pages") or []):
+            raise ValueError("PDF tidak memiliki teks yang dapat dibaca; unggah salinan berteks atau gunakan OCR.")
         found=_doi(parsed.get("doi") or "")
         if (doi and found and found!=doi) or (exact and (not doi or found!=doi)):
             raise ValueError("Identitas DOI PDF tidak cocok atau tidak dapat dikonfirmasi.")
@@ -458,11 +500,18 @@ def retrieve_open_pdf(paper,openalex_key=""):
                       detail="PDF terbuka terverifikasi dari "+provider+".")
         return status,parsed,raw
 
-    def failure(provider,error):
-        code=getattr(error,"code",None)
-        temporary=(code==429 or (code is not None and code>=500) or (code is None and isinstance(error,OSError)))
-        status["attempts"].append({"provider":provider,"result":("retry" if temporary else "unusable"),
-                                   "detail":f"HTTP {code}" if code else (str(error) if isinstance(error,ValueError) else "Koneksi gagal.")})
+    def failure(provider, error):
+        code = getattr(error, "code", None)
+        if code in (401, 403):
+            result = "blocked_by_source"
+        elif code == 404:
+            result = "not_found"
+        elif code in (408, 429) or (code is not None and code >= 500) or (code is None and isinstance(error, OSError)):
+            result = "retry"
+        else:
+            result = "unusable"
+        detail = f"HTTP {code}" if code else (str(error) if isinstance(error, ValueError) else "Koneksi gagal atau melewati batas waktu.")
+        status["attempts"].append({"provider": provider, "result": result, "detail": detail})
 
     stored=paper.get("pdf_url")
     if doi and _open_pdf_url(stored):
@@ -471,54 +520,99 @@ def retrieve_open_pdf(paper,openalex_key=""):
         except (OSError,ValueError,RuntimeError) as error:
             failure("Tautan PDF dari indeks",error)
 
+    pmc_tried = False
+    if doi:
+        pmc_tried = True
+        try:
+            url, raw = pmc_open_pdf(doi)
+            if url:
+                return attached("PubMed Central", url, raw)
+            status["attempts"].append({"provider": "PubMed Central", "result": "not_found"})
+        except (OSError, ValueError, RuntimeError) as error:
+            failure("PubMed Central", error)
+            pmc_tried = False
+
     lookup=f'DOI:"{doi}"' if doi else f'EXT_ID:{pmid} AND SRC:MED'
     query=urllib.parse.urlencode({"query":lookup,"format":"json","resultType":"core","pageSize":10})
     catalog="https://www.ebi.ac.uk/europepmc/webservices/rest/search?"+query
-    pmcid=""
+    pmcid, match = "", {}
     try:
-        with urllib.request.urlopen(catalog,timeout=8) as response:
-            result=json.loads(response.read(2_000_000))
-        match=next((row for row in result.get("resultList",{}).get("result",[])
-                    if (_doi(row.get("doi"))==doi if doi else str(row.get("pmid"))==pmid)),{})
-        doi=doi or _doi(match.get("doi"))
-        if re.fullmatch(r"PMC[0-9]+",match.get("pmcid") or ""):
-            pmcid=match["pmcid"]
-        if pmcid and match.get("isOpenAccess")=="Y":
-            url="https://europepmc.org/backend/ptpmcrender.fcgi?accid="+pmcid+"&blobtype=pdf"
-            return attached("Europe PMC",url,_open_pdf_bytes(url))
-        status["attempts"].append({"provider":"Europe PMC","result":"not_found"})
-    except (OSError,ValueError,RuntimeError) as error:
-        failure("Europe PMC",error)
+        result = _retrieval_json(catalog)
+        match = next((row for row in result.get("resultList", {}).get("result", [])
+                      if (_doi(row.get("doi")) == doi if doi else str(row.get("pmid")) == pmid)), {})
+        doi = doi or _doi(match.get("doi"))
+        if re.fullmatch(r"PMC[0-9]+", match.get("pmcid") or ""):
+            pmcid = match["pmcid"]
+        if not pmcid or match.get("isOpenAccess") != "Y":
+            status["attempts"].append({"provider": "Europe PMC", "result": "not_found"})
+    except (OSError, ValueError, RuntimeError) as error:
+        failure("Europe PMC", error)
 
-    if doi or pmcid:
+    if not pmc_tried and pmcid:
         try:
-            url,raw=pmc_open_pdf(doi,pmcid)
+            url, raw = pmc_open_pdf(doi, pmcid)
             if url:
-                return attached("PubMed Central",url,raw)
-            status["attempts"].append({"provider":"PubMed Central","result":"not_found"})
-        except (OSError,ValueError,RuntimeError) as error:
-            failure("PubMed Central",error)
+                return attached("PubMed Central", url, raw)
+            status["attempts"].append({"provider": "PubMed Central", "result": "not_found"})
+        except (OSError, ValueError, RuntimeError) as error:
+            failure("PubMed Central", error)
 
-    key=openalex_key or os.getenv("OPENALEX_API_KEY")
-    if doi and key:
+    if pmcid and match.get("isOpenAccess") == "Y":
+        url = "https://europepmc.org/backend/ptpmcrender.fcgi?accid=" + pmcid + "&blobtype=pdf"
         try:
-            endpoint="https://api.openalex.org/works/doi:"+urllib.parse.quote(doi,safe="/")+ "?"
-            query=urllib.parse.urlencode({"select":"doi,best_oa_location","api_key":key})
-            with urllib.request.urlopen(endpoint+query,timeout=8) as response:
-                work=json.loads(response.read(500_000))
-            best=(work.get("best_oa_location") or {}).get("pdf_url")
-            if _doi(work.get("doi"))==doi and best!=stored and _open_pdf_url(best):
-                return attached("OpenAlex",best,_open_pdf_bytes(best),exact=True)
-            status["attempts"].append({"provider":"OpenAlex","result":"not_found"})
-        except (OSError,ValueError,RuntimeError) as error:
-            failure("OpenAlex",error)
+            return attached("Europe PMC", url, _open_pdf_bytes(url))
+        except (OSError, ValueError, RuntimeError) as error:
+            failure("Europe PMC", error)
 
-    providers=", ".join(item["provider"] for item in status["attempts"])
-    if any(item["result"]=="retry" for item in status["attempts"]):
-        status.update(status="retry",detail="Gangguan sementara pada pengambilan PDF. Jalur yang diperiksa: "+providers+".")
-    else:
-        status["detail"]="PDF terbuka yang cocok belum ditemukan di "+providers+". Buka sumber atau unggah PDF."
-    return status,None,None
+    key = openalex_key or os.getenv("OPENALEX_API_KEY")
+    if doi:
+        try:
+            endpoint = "https://api.openalex.org/works/doi:" + urllib.parse.quote(doi, safe="/") + "?"
+            query = {"select": "doi,best_oa_location,locations"}
+            if key:
+                query["api_key"] = key
+            work = _retrieval_json(endpoint + urllib.parse.urlencode(query))
+            locations = [work.get("best_oa_location") or {}, *(work.get("locations") or [])]
+            urls = dict.fromkeys(row.get("pdf_url") for row in locations if row.get("is_oa") is True
+                                 and row.get("pdf_url") != stored and _open_pdf_url(row.get("pdf_url")))
+            if _doi(work.get("doi")) == doi:
+                for url in list(urls)[:5]:
+                    try:
+                        return attached("OpenAlex", url, _open_pdf_bytes(url), exact=True)
+                    except (OSError, ValueError, RuntimeError) as error:
+                        failure("OpenAlex", error)
+            if not urls or _doi(work.get("doi")) != doi:
+                status["attempts"].append({"provider": "OpenAlex", "result": "not_found"})
+        except (OSError, ValueError, RuntimeError) as error:
+            failure("OpenAlex", error)
+
+    email = os.getenv("LITREVA_UNPAYWALL_EMAIL", "").strip()
+    if doi and email:
+        try:
+            endpoint = "https://api.unpaywall.org/v2/" + urllib.parse.quote(doi, safe="")
+            work = _retrieval_json(endpoint + "?" + urllib.parse.urlencode({"email": email}))
+            locations = [work.get("best_oa_location") or {}, *(work.get("oa_locations") or [])]
+            urls = dict.fromkeys(row.get("url_for_pdf") for row in locations
+                                 if row.get("url_for_pdf") != stored and _open_pdf_url(row.get("url_for_pdf")))
+            if _doi(work.get("doi")) == doi:
+                for url in list(urls)[:5]:
+                    try:
+                        return attached("Unpaywall", url, _open_pdf_bytes(url), exact=True)
+                    except (OSError, ValueError, RuntimeError) as error:
+                        failure("Unpaywall", error)
+            if not urls or _doi(work.get("doi")) != doi:
+                status["attempts"].append({"provider": "Unpaywall", "result": "not_found"})
+        except (OSError, ValueError, RuntimeError) as error:
+            failure("Unpaywall", error)
+
+    summary = "; ".join(item["provider"] + ": " + item.get("detail", item["result"]) for item in status["attempts"])
+    results = {item["result"] for item in status["attempts"]}
+    if "retry" in results:
+        status["status"] = "retry"
+    elif "blocked_by_source" in results:
+        status["status"] = "blocked_by_source"
+    status["detail"] = "PDF belum diperoleh. " + summary + ". Buka sumber atau unggah PDF terverifikasi."
+    return status, None, None
 
 
 def ingest(filename, data):
@@ -544,8 +638,8 @@ def ingest(filename, data):
         records = _bibtex(text, filename, digest)
     elif suffix in (".doi", ".txt") or filename.lower() == "doi":
         entries = list(dict.fromkeys(_doi(line.strip()) for line in text.splitlines() if line.strip()))
-        if not entries or "" in entries or len(entries) > 30:
-            raise ValueError("Masukkan maksimum 30 DOI valid, satu DOI per baris.")
+        if not entries or "" in entries:
+            raise ValueError("Masukkan DOI valid, satu DOI per baris.")
         records = [search(doi)[0] for doi in entries]
     else:
         raise ValueError("Pilih PDF, RIS, BibTeX, atau daftar DOI.")
@@ -670,7 +764,7 @@ def _word(state):
         raise ValueError("Naskah kosong. Tulis atau buat draf sebelum mengekspor full paper.")
     used = {}
     citation_style=state.get("citation_style","existing")
-    if citation_style not in {"existing","apa","vancouver"}:
+    if citation_style not in {"existing","apa","vancouver","harvard","ieee"}:
         raise ValueError("Pilih gaya sitasi yang valid.")
     by_id={paper["id"]:paper for paper in papers}
 
@@ -699,7 +793,7 @@ def _word(state):
             raise ValueError("Salah satu referensi tertaut sudah tidak tersedia dalam pustaka.")
         refs=[by_id[key] for key in dict.fromkeys(keys)]
         numbers=[track(paper) for paper in refs]
-        if citation_style=="apa":
+        if citation_style in {"apa","harvard"}:
             return "("+"; ".join(sorted(f"{short_author(paper)}, {_year(paper.get('year')) or 'n.d.'}"
                                         for paper in refs))+")"
         return "["+", ".join(map(str,numbers))+"]"
@@ -742,6 +836,13 @@ def _word(state):
     lines = draft.strip().splitlines()
     if lines and lines[0].strip().lstrip("#").strip() in {title,safe(state.get("name")).strip()}:
         lines = lines[1:]
+    from research_exports import statements
+    added=[line for name,body in statements(state) for line in ["## "+name,*body]]
+    if added:
+        # A bibliography written inside the draft stays last.
+        position=next((i for i,line in enumerate(lines) if re.fullmatch(
+            r"(?i)\s*(?:#{1,6}\s*)?(?:references|daftar pustaka|referensi|bibliography)\s*",line)),len(lines))
+        lines[position:position]=added
     outline = state.get("outline") or ""
     headings = {x.strip().lstrip("#").strip() for x in outline.splitlines()} if isinstance(outline, str) else set()
     headings.update(("Abstrak", "Pendahuluan", "Metode", "Hasil", "Referensi", "Deklarasi dan informasi tambahan",
@@ -798,12 +899,14 @@ def _word(state):
     if keywords:
         add_keywords()
     if used:
-        doc.add_heading("Daftar pustaka", 1)
+        from research_exports import indonesian
+        translated=((state.get("methods") or {}).get("translatedLabels") or {}).get("references")
+        doc.add_heading(safe(translated) or ("Daftar pustaka" if indonesian(state) else "References"), 1)
         ordered=list(used.values())
-        if citation_style=="apa":
+        if citation_style in {"apa","harvard"}:
             ordered.sort(key=lambda paper:(short_author(paper).casefold(),_year(paper.get("year")) or "",paper.get("title","").casefold()))
         for index, paper in enumerate(ordered, 1):
-            if citation_style in {"apa","vancouver"}:
+            if citation_style in {"apa","vancouver","harvard","ieee"}:
                 paragraph=doc.add_paragraph()
                 authors=names(paper)
                 def author_text(author):
@@ -812,6 +915,10 @@ def _word(state):
                     initials=[part[0] for part in re.findall(r"[^\W\d_]+",author.get("given") or "")]
                     if citation_style=="apa":
                         return author["family"]+(", "+" ".join(part+"." for part in initials) if initials else "")
+                    if citation_style=="harvard":
+                        return author["family"]+(", "+"".join(part+"." for part in initials) if initials else "")
+                    if citation_style=="ieee":
+                        return " ".join([part+"." for part in initials]+[author["family"]])
                     return author["family"]+(" "+"".join(initials) if initials else "")
                 people=[author_text(author) for author in authors]
                 title=safe(paper.get("title")).rstrip(".")
@@ -828,6 +935,21 @@ def _word(state):
                         paragraph.add_run(", ".join(filter(None,(journal,volume)))).italic=True
                     paragraph.add_run((f"({issue})" if issue else "")+(f", {pages}" if pages else "")
                                       +("." if journal or volume else "")+(f" https://doi.org/{doi}" if doi else ""))
+                elif citation_style=="harvard":
+                    show=", ".join(people[:-1])+" and "+people[-1] if len(people)>1 else people[0] if people else ""
+                    paragraph.add_run((show+" " if show else "")+f"({year}) ‘{title}’")
+                    if journal:
+                        paragraph.add_run(", ")
+                        paragraph.add_run(journal).italic=True
+                    paragraph.add_run((f", {volume}" if volume else "")+(f"({issue})" if issue else "")
+                                      +(f", pp. {pages}" if pages else "")+"."+(f" doi: {doi}." if doi else ""))
+                elif citation_style=="ieee":
+                    paragraph.add_run(f"[{index}] "+(", ".join(people)+", " if people else "")+f"“{title},” ")
+                    if journal:
+                        paragraph.add_run(journal).italic=True
+                        paragraph.add_run(", ")
+                    paragraph.add_run((f"vol. {volume}, " if volume else "")+(f"no. {issue}, " if issue else "")
+                                      +(f"pp. {pages}, " if pages else "")+year+(f", doi: {doi}" if doi else "")+".")
                 else:
                     publication=(year+(f";{volume}" if volume else "")+(f"({issue})" if issue else "")+(f":{pages}" if pages else ""))
                     paragraph.add_run(f"{index}. "+" ".join(part+"." for part in (", ".join(people),title,journal,publication) if part)
@@ -838,14 +960,16 @@ def _word(state):
                 citation += ". https://doi.org/" + safe(paper["doi"])
             doc.add_paragraph(f"[{index}] {citation}")
     warnings = list(state.get("warnings") or [])
-    warnings.extend(c.get("text", "") for c in state.get("claims", [])
-                    if c.get("status") == "needs_review" or c.get("needs_review"))
+    warnings.extend(dict.fromkeys(c.get("text", "") for c in state.get("claims", [])
+                                  if c.get("status") == "needs_review" or c.get("needs_review")))
     if warnings:
-        doc.add_heading("Klaim yang perlu diperiksa", 1)
+        doc.add_heading("Klaim yang perlu diperiksa" if not english else "Claims that need checking", 1)
         for item in warnings:
             doc.add_paragraph(safe(item))
     from research_exports import append_manuscript_material
     append_manuscript_material(doc,state)
+    from research_exports import append_study_tables
+    append_study_tables(doc,state)
     buffer = io.BytesIO()
     doc.save(buffer)
     return buffer.getvalue()
@@ -881,6 +1005,9 @@ def export(fmt, state):
     if fmt in ("latex","poster","pptx"):
         import research_exports
         return research_exports.export(state,fmt,stem)
+    if fmt == "package":
+        import manuscript
+        return manuscript.package(state), "application/zip", stem + "-submission.zip"
     if fmt == "csv":
         return _csv(state), "text/csv; charset=utf-8", stem + ".csv"
     if fmt == "csl":

@@ -77,6 +77,18 @@ function riskSummarySvg(entries) {
     +'<g fill="#20372e" font-family="Arial" font-size="14"><text x="16" y="25" font-weight="bold">Ringkasan penilaian per domain</text>'+rows
     +["Tidak terlihat masalah","Bukti belum cukup","Ada kekhawatiran"].map((label,i)=>'<rect x="'+(16+i*235)+'" y="'+(height-30)+'" width="12" height="12" fill="'+colors[i]+'"/><text x="'+(34+i*235)+'" y="'+(height-19)+'">'+esc(label)+'</text>').join("")+'</g></svg>';
 }
+function metaExtra(result){
+  const extra=result.extra;
+  if(!extra)return "";
+  const range=row=>effectText(row.lo,result.measure)+" – "+effectText(row.hi,result.measure);
+  const rows=[];
+  if(extra.hartung_knapp)rows.push("IK 95% Hartung–Knapp: "+range(extra.hartung_knapp));
+  if(extra.prediction)rows.push("Interval prediksi 95%: "+range(extra.prediction));
+  if(extra.paule_mandel)rows.push("Sensitivitas Paule–Mandel: "+effectText(extra.paule_mandel.effect,result.measure)+" ("+range(extra.paule_mandel)+"), τ² "+extra.paule_mandel.tau2.toPrecision(3));
+  if(extra.egger)rows.push("Uji Egger: intersep "+extra.egger.intercept.toFixed(2)+", p = "+extra.egger.p.toPrecision(2)+(extra.egger.k<10?" (kurang dari 10 studi, daya uji rendah)":""));
+  return rows.length?'<ul class="thin">'+rows.map(row=>"<li>"+esc(row)+"</li>").join("")+"</ul>":"";
+}
+
 function renderMeta() {
   const saved=p.methods.meta||{};
   const separate=p.methods.studyForest||{};
@@ -189,7 +201,7 @@ function renderMeta() {
       +'<p>Efek gabungan <strong>'+effectText(s.effect,result.measure)
       +'</strong> · IK 95% '+effectText(s.lo,result.measure)+' – '+effectText(s.hi,result.measure)+' · I² '+s.i2.toFixed(1)+'% · τ² '+s.tau2.toPrecision(3)
       +' · Q '+s.q.toFixed(2)+' (df '+s.df+')</p><p class="muted">'+(result.rows.length<10?"Funnel plot bersifat deskriptif. Jumlah studi kecil membatasi interpretasi asimetri. ":"")
-      +'Grafik pengaruh menunjukkan perubahan absolut estimasi gabungan ketika satu studi dihapus. Hasil subkelompok bersifat deskriptif.</p><div><button class="btn" id="meta-json">Unduh hasil JSON</button></div></section>'
+      +'Grafik pengaruh menunjukkan perubahan absolut estimasi gabungan ketika satu studi dihapus. Hasil subkelompok bersifat deskriptif.</p>'+metaExtra(result)+'<div><button class="btn" id="meta-json">Unduh hasil JSON</button></div></section>'
       +charts.map(([title,rows],i)=>'<section class="panel stack"><div class="section-head"><h2>'+esc(title)+'</h2><div class="actions"><button class="btn" data-chart="'+i+'">Unduh SVG</button>'
         +'<button class="btn" data-meta-manuscript="'+i+'">Tambahkan ke manuskrip</button></div></div>'
       +'<div class="review-chart">'+metaSvg(title,rows,result,title)+'</div></section>').join("")

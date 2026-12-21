@@ -141,12 +141,74 @@ async function teamMatrixForm(paperIndex,columnIndex){
     },event.submitter);
   };
 }
+function publicationYearFields(years){
+  return '<fieldset class="stack publication-year-fields"><legend>Tahun publikasi untuk inklusi</legend>'
+    +'<label>Periode publikasi<select name="publicationPeriod"><option value="">Semua tahun</option>'
+    +'<option value="5">5 tahun terakhir</option><option value="10">10 tahun terakhir</option>'
+    +'<option value="custom" '+(years?"selected":"")+'>Rentang khusus</option></select></label>'
+    +'<div class="grid" data-year-range '+(years?"":"hidden")+'><label>Dari tahun<input type="number" name="publicationFrom" min="1400" max="2199" value="'+esc(years?.from)+'"></label>'
+    +'<label>Sampai tahun<input type="number" name="publicationTo" min="1400" max="2199" value="'+esc(years?.to)+'"></label></div>'
+    +'<p class="muted thin">Kedua tahun batas dihitung. Tahun kosong perlu diverifikasi sebelum inklusi akhir.</p></fieldset>';
+}
+function bindPublicationYearFields(form){
+  const {publicationPeriod:period,publicationFrom:from,publicationTo:to}=form.elements;
+  const draw=()=>{
+    const preset=Number(period.value);
+    if(preset){
+      const current=new Date().getFullYear();
+      from.value=current-preset+1;
+      to.value=current;
+    }
+    form.querySelector("[data-year-range]").hidden=!period.value;
+    from.required=to.required=!!period.value;
+    from.readOnly=to.readOnly=!!preset;
+  };
+  period.onchange=draw;
+  draw();
+}
+function selectedPublicationYears(form){
+  if(!form.elements.publicationPeriod.value)return null;
+  const from=form.elements.publicationFrom.valueAsNumber,to=form.elements.publicationTo.valueAsNumber;
+  if(!Number.isInteger(from)||!Number.isInteger(to)||from<1400||to>2199||from>to)
+    throw Error("Isi tahun awal dan akhir yang valid.");
+  return {from,to};
+}
+function publicationYearSummary(years){
+  return years?years.from+"–"+years.to:"Semua tahun";
+}
+function openPublicationYears(){
+  modal("Tahun publikasi untuk inklusi",'<form class="stack" id="publication-years-form">'
+    +publicationYearFields(p.methods.publicationYears)
+    +'<p>Aturan berlaku untuk proyek ini dan diperhitungkan pada seleksi serta PRISMA.</p>'
+    +'<button type="submit" class="primary">Simpan kriteria tahun</button></form>');
+  const form=$("#publication-years-form");
+  bindPublicationYearFields(form);
+  form.onsubmit=event=>{
+    event.preventDefault();
+    run(async()=>{
+      const years=selectedPublicationYears(form);
+      if(pending)await save();
+      p={...p,...await json("/api/screening-years",payload({publicationYears:years}))};
+      dialog.close();
+      render();
+      notify("Kriteria tahun publikasi tersimpan.");
+    },event.submitter);
+  };
+}
+function publicationYearVerdict(paper){
+  const range=p.methods.publicationYears;
+  if(!range)return "";
+  const year=Number(String(paper.year??"").match(/\b(?:1[4-9]\d{2}|20\d{2}|21\d{2})\b/)?.[0]);
+  return !year?"unclear":year>=range.from&&year<=range.to?"meets":"fails";
+}
 function agenticPanel(editable){
   const job=p.methods.agentic;
   if(!job||!editable)return "";
   return '<section class="panel stack"><h2>Litreva Agentic</h2>'
     +'<form id="agent-override-launch" class="agent-override-launch stack"><h3>Litreva Agent Override</h3>'
     +'<p>Pantau agen saat membuka alat, membaca sumber, dan menulis naskah.</p>'
+    +'<div class="actions"><span>Tahun inklusi · '+esc(publicationYearSummary(p.methods.publicationYears))+'</span>'
+    +'<button type="button" class="btn" data-a="publication-years">Atur tahun publikasi</button></div>'
     +'<div class="grid"><label>Instrumen risiko bias<select name="framework"><option value="">Pilih sesuai desain studi</option>'
     +Object.keys(appraisalFrameworks).map(name=>'<option>'+esc(name)+'</option>').join("")
     +'</select></label><label>Luaran untuk risiko bias<input name="outcome" maxlength="300" value="'+esc((p.methods.framework?.outcome||"").slice(0,300))+'"></label></div>'
@@ -158,14 +220,14 @@ function agenticPanel(editable){
     +(Object.keys(job.retrieval||{}).length?'<details><summary>Riwayat upaya memperoleh teks lengkap</summary><ul>'
       +evidencePapers().filter(paper=>Object.hasOwn(job.retrieval,paper.id)).map(paper=>{
         const row=job.retrieval[paper.id];
-        const status={retrieved:"Diperoleh",needs_access:"Perlu akses",retry:"Perlu dicoba ulang"}[row.status]||row.status;
-        const url=typeof row.url==="string"&&/^https:\/\/(www\.ebi\.ac\.uk|europepmc\.org|ftp\.ncbi\.nlm\.nih\.gov)\//.test(row.url)?row.url:"";
+        const status={retrieved:"Diperoleh",needs_access:"Perlu akses",retry:"Perlu dicoba ulang",blocked_by_source:"Diblokir sumber"}[row.status]||row.status;
+        const url=typeof row.url==="string"&&/^https:\/\/[^/?#]+\//.test(row.url)?row.url:"";
         return '<li>'+esc(paper.title+" · "+status+" · "+row.detail+" · "+row.at)
           +(url?' <a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">Buka sumber</a>':"")+'</li>';
       }).join("")+'</ul></details>':"")
     +'<details><summary>Keputusan Override</summary><ul>'+evidencePapers().flatMap(paper=>["abstract","full"].map(stage=>{
       const result=screeningDecision(paper,stage);
-      return result.source==="agent_override"?'<li>'+esc(paper.title+" · "+(stage==="full"?"Teks lengkap":"Judul dan abstrak")
+      return (result.source==="agent_override"||(stage==="abstract"&&result.source==="publication_year"))?'<li>'+esc(paper.title+" · "+(stage==="full"?"Teks lengkap":"Judul dan abstrak")
         +" · "+({exclude:"Eksklusi",unavailable:"Eksklusi · teks lengkap tidak tersedia",include:"Lolos"}[result.vote])+" · "+result.reason)+'</li>':"";
     })).join("")+'</ul></details>'
     +'<p>Tinjau protokol dan selesaikan penelusuran sebelum seleksi. Usulan AI menunggu keputusan reviewer.</p>'
@@ -237,6 +299,8 @@ function bindAgentic(){
       if(appraisal&&!input.outcome)throw Error("Isi luaran dan pilih instrumen yang sesuai dengan desain studi.");
       const papers=evidencePapers().filter(paper=>{
         if(paper.excluded||(p.official_exclusions||[]).includes(paper.id))return false;
+        const year=publicationYearVerdict(paper);
+        if(year==="fails"||(year==="unclear"&&stage==="full"))return false;
         if(applyDecisions&&["abstract","full"].includes(stage)&&screeningDecision(paper,stage).vote)return false;
         if(stage==="abstract")return paper.title||paper.abstract;
         if(!paper.pages?.some(Boolean))return false;
@@ -287,38 +351,65 @@ function bindAgentic(){
       });
       if(jobs.length>queue.length)overrideLog("screening.checkpoint.reused","Memakai hasil tersimpan",
         (jobs.length-queue.length)+" pekerjaan dilewati · "+queue.length+" menunggu pemeriksaan.");
-      if(stage==="abstract"&&applyDecisions){
-        let errors=0;
+      if(stage==="abstract"){
+        const batchSize=25, waveSize=4*batchSize;
+        let errors=0, firstError="";
         try{
-          for(let offset=0;offset<queue.length;offset+=6){
-            if(p?.id!==id||!form.isConnected||shouldStop())return;
-            const batch=queue.slice(offset,offset+6).map(job=>job.paper);
-            const label=(offset+1)+"–"+(offset+batch.length)+" / "+queue.length;
-            status.textContent="Menyeleksi batch "+label;
+          for(let offset=0;offset<queue.length;offset+=waveSize){
+            if(p?.id!==id||!form.isConnected||shouldStop())break;
+            const wave=queue.slice(offset,offset+waveSize).map(job=>job.paper);
+            const label=(offset+1)+"–"+(offset+wave.length)+" / "+queue.length;
+            let completed=0, fatal, saveError, checkpoint=Promise.resolve();
+            status.textContent="Menyeleksi "+label+" secara paralel";
             agenticPoint(status,"Membaca judul dan abstrak",label);
-            showAgentReading("Artikel dalam batch "+label,batch.map(paper=>
+            showAgentReading("Artikel dalam gelombang "+label,wave.map(paper=>
               [paper.title,paper.title+"\n\n"+(paper.abstract||"Abstrak belum tersedia.")]));
-            const reply=await json("/api/screening-ai/batch",payload({
-              paper_ids:batch.map(paper=>paper.id),criteria,stage,consent:true}));
-            if(p?.id!==id||!form.isConnected)return;
-            const returned=new Set();
-            for(const row of reply.results||[]){
-              if(!batch.some(paper=>paper.id===row.paper_id)||returned.has(row.paper_id))continue;
-              returned.add(row.paper_id);
-              byPaper.set(row.paper_id,{...row,sourceKey:keys.get(row.paper_id),appliedBy:"agent_override",appliedAt:new Date().toISOString()});
+            overrideLog("screening.wave.start","Gelombang "+label,wave.length+" artikel dalam "+Math.ceil(wave.length/batchSize)+" grup paralel.");
+            const requests=[];
+            for(let start=0;start<wave.length;start+=batchSize){
+              const ids=wave.slice(start,start+batchSize).map(paper=>paper.id);
+              const group=(offset+start+1)+"–"+(offset+start+ids.length);
+              requests.push((async()=>{
+                let reply;
+                try{
+                  reply=await json("/api/screening-ai/batch",payload({paper_ids:ids,criteria,stage,consent:true}));
+                }catch(error){
+                  errors+=ids.length;
+                  firstError ||= error.message;
+                  if(error.status===409||overrideProviderProblem(error))fatal??=error;
+                  overrideLog("screening.batch.error","Grup "+group,error.message);
+                  return;
+                }
+                checkpoint=checkpoint.then(async()=>{
+                  if(saveError||p?.id!==id||!form.isConnected)return;
+                  const returned=new Set();
+                  const applied=applyDecisions?{appliedBy:"agent_override",appliedAt:new Date().toISOString()}:{};
+                  for(const row of reply.results||[]){
+                    if(!ids.includes(row.paper_id)||returned.has(row.paper_id))continue;
+                    returned.add(row.paper_id);
+                    byPaper.set(row.paper_id,{...row,sourceKey:keys.get(row.paper_id),...applied});
+                  }
+                  if(returned.size){
+                    const record={criteria,stage,results:[...byPaper.values()],at:new Date().toISOString()};
+                    p.methods.agentic.screening??={};
+                    p.methods.agentic.screening[stage]=record;
+                    p.methods.screeningAi=record;
+                    await save();
+                  }
+                  completed+=returned.size;
+                  errors+=ids.length-returned.size;
+                  status.textContent=completed+" / "+wave.length+" tersimpan · gelombang "+label;
+                  overrideLog("screening.batch.saved","Grup "+group,returned.size+" hasil tersimpan · "+
+                    (ids.length-returned.size)+" perlu dicoba ulang.");
+                }).catch(error=>{saveError=error;});
+              })());
             }
-            if(returned.size){
-              const record={criteria,stage,results:[...byPaper.values()],at:new Date().toISOString()};
-              p.methods.agentic.screening??={};
-              p.methods.agentic.screening[stage]=record;
-              p.methods.screeningAi=record;
-              await save();
-            }
-            errors+=batch.length-returned.size;
-            overrideLog("screening.batch.saved","Batch "+label,returned.size+" keputusan tersimpan · "+
-              (batch.length-returned.size)+" perlu dicoba ulang.");
+            await Promise.all(requests);
+            await checkpoint;
+            if(saveError)throw saveError;
+            if(fatal)throw fatal;
           }
-          return {errors,firstError:errors?"Beberapa artikel tidak dikembalikan oleh model. Klik Lanjutkan untuk memproses sisanya.":""};
+          return {errors,firstError:firstError||(errors?"Beberapa artikel tidak dikembalikan oleh model. Klik Lanjutkan untuk memproses sisanya.":"")};
         }finally{clearAgenticPoint();}
       }
       let errors=0, firstError="";
@@ -413,6 +504,13 @@ function overrideScreeningDecision(paper,stage){
   return {};
 }
 function screeningDecision(paper,stage) {
+  const year=publicationYearVerdict(paper);
+  if(year==="fails")return {vote:"exclude",source:"publication_year",
+    reason:"Tahun publikasi "+paper.year+" di luar rentang "+publicationYearSummary(p.methods.publicationYears)+"."};
+  const decision=savedScreeningDecision(paper,stage);
+  return stage==="full"&&year==="unclear"&&decision.vote==="include"?{}:decision;
+}
+function savedScreeningDecision(paper,stage) {
   if(teamState.enabled){
     const official=p.official_decisions?.[paper.id]?.[stage];
     return official?.vote?official:overrideScreeningDecision(paper,stage);
@@ -495,6 +593,58 @@ function registrationForm(editable, initial) {
     +'</div>'+(editable?'<div><button type="submit" class="btn">Simpan metadata PROSPERO</button></div>':"")
     +'</form></section>';
 }
+function openNoRefReview(){
+  const project=p;
+  modal("Tinjau protokol · NO REF",'<div class="stack"><p>AI memakai pertanyaan, protokol, riwayat pencarian, dan alasan seleksi yang tersimpan. '
+    +'Pertimbangkan pemulihan PDF dan perbaikan kueri sebelum mengubah kriteria.</p>'
+    +'<button type="button" class="primary" id="no-ref-suggest">Kirim ringkasan ke AI dan buat usulan</button>'
+    +'<div id="no-ref-proposal" aria-live="polite"></div></div>');
+  $("#no-ref-suggest").onclick=event=>run(async()=>{
+    const container=$("#no-ref-proposal");
+    if(pending)await save();
+    const proposal=await json("/api/no-ref/suggest",payload({consent:true}));
+    if(p.id!==project.id||!container.isConnected||!dialog.open)return;
+    container.innerHTML='<form class="stack"><p>Periksa usulan. Proyek revisi memulai seleksi baru dengan pustaka dan PDF yang sama.</p>'
+      +input("Alasan revisi","no-ref-rationale",proposal.rationale,true)
+      +input("Pertanyaan riset","no-ref-question",proposal.question,true)
+      +'<label>Kerangka<select name="framework">'+generationOptions({PICO:"PICO",PECO:"PECO",PEO:"PEO"},proposal.framework.type)
+      +'</select></label><div class="grid" id="no-ref-framework"></div>'
+      +input("Inklusi · satu syarat per baris","no-ref-criteria",proposal.criteria.join("\n"),true)
+      +input("Eksklusi","no-ref-exclusion",proposal.exclusion,true)
+      +input("Kueri Boolean untuk Litreva Search","no-ref-query",proposal.query,true)
+      +'<fieldset><legend>Basis data untuk pencarian revisi</legend><div class="grid">'
+      +sourceOptions.map(source=>'<label class="checkline"><input type="checkbox" name="source" value="'+esc(source)+'" '
+        +(proposal.sources.includes(source)?"checked":"")+'>'+esc(source)+'</label>').join("")+'</div></fieldset>'
+      +'<button type="submit" class="primary">Setujui dan buat proyek revisi</button></form>';
+    const form=container.querySelector("form"), fields=$("#no-ref-framework"), values={...proposal.framework};
+    const draw=()=>{
+      fields.innerHTML=Object.entries(questionFrameworks[form.elements.framework.value]).map(([key,label])=>
+        '<label>'+esc(label)+'<input name="'+key+'" maxlength="600" value="'+esc(values[key]||"")+'"></label>').join("");
+    };
+    const collect=()=>{for(const field of fields.querySelectorAll("input"))values[field.name]=field.value;};
+    draw();
+    form.elements.framework.onchange=()=>{collect();draw();};
+    form.onsubmit=event=>{
+      event.preventDefault();
+      run(async()=>{
+        if(p.id!==project.id)throw Error("Proyek aktif berubah. Buka kembali usulan NO REF.");
+        collect();
+        const revision=Object.fromEntries(["question","rationale","exclusion","query"].map(key=>[key,$("#no-ref-"+key).value]));
+        revision.framework={...values,type:form.elements.framework.value};
+        revision.criteria=$("#no-ref-criteria").value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+        revision.sources=new FormData(form).getAll("source");
+        if(!revision.sources.length)throw Error("Pilih setidaknya satu basis data untuk pencarian revisi.");
+        p=await json("/api/no-ref/revise",payload({proposal:revision}));
+        catalog.projects.unshift({...p,count:p.papers.length});
+        localStorage.setItem("litrevaProject",p.id);
+        dialog.close();
+        showRoute("search");
+        notify("Proyek revisi dibuat. Tinjau kueri lalu jalankan pencarian baru.");
+      },event.submitter);
+    };
+  },event.currentTarget);
+}
+
 function renderOverview() {
   const papers=evidencePapers();
   const stages=[
@@ -506,6 +656,8 @@ function renderOverview() {
   ];
   const generated=p.methods.generation, linked=p.methods.prospero?linkedProsperoData(p):{};
   const editable=!teamState.enabled||p.access_role==="owner";
+  const flow=projectPrismaFlow(p.methods.prisma||{});
+  const noRef=flow.screened>0&&!flow.awaitingScreen&&!flow.awaitingFull&&!flow.reportsIncluded;
   root.innerHTML=heading("Overview",p.name,editable?
     btn("Ekspor Markdown","project-export:"+p.id+":md")+btn("Ekspor JSON","project-export:"+p.id+":json"):"")
     +(generated?'<section class="panel stack"><h2>Proyek dari prompt</h2><p>'+esc(generationTypes[generated.kind])+' · '+esc(generationGoals[generated.goal])+'</p>'
@@ -515,7 +667,11 @@ function renderOverview() {
       +(generated.goal==="publish"?btn("Periksa aturan jurnal","go:journal"):"")
       +(generated.kind==="bibliometric"?btn("Buka Bibliometrik","go:maps"):"")
       +(generated.kind==="meta"?btn("Buka alat meta-analisis","go:meta"):"")+'</div></section>':"")
-    +agenticPanel(editable)+frameworkForm(editable)+registrationForm(editable,linked)
+    +(noRef?'<section class="panel stack"><h2>NO REF</h2><p>0 studi masuk seleksi akhir. '
+      +(flow.reportsMissing?flow.reportsMissing+' laporan belum diperoleh dan kelayakannya belum diketahui.':'Seleksi pada korpus ini sudah selesai.')
+      +'</p><div class="actions">'+btn("Buka Seleksi studi","go:screening")+btn("Buka Pustaka","go:library")
+      +(editable?btn("Tinjau protokol dengan AI","no-ref","primary"):"")+'</div></section>':"")
+    +pipelinePanel(editable)+agenticPanel(editable)+frameworkForm(editable)+registrationForm(editable,linked)
     +'<div class="review-split"><section class="panel review-cards stack"><h2>Milestone proyek</h2>'
     +[['Pertanyaan riset',!!p.question,'settings'],['Pustaka berisi sumber',papers.length>0,'go:library'],['Matriks berisi bukti',p.cells.some(x=>!!x.quote),'go:matrix'],
       ['Sintesis tematik',!!p.methods.analysis?.themes?.length,'go:synthesis'],['Manuskrip tersimpan',!!p.draft.trim(),'go:draft']]
@@ -526,6 +682,7 @@ function renderOverview() {
     +stages.map(([label])=>'<th>'+esc(label)+'</th>').join("")+'</tr></thead><tbody>'+papers.map(x=>'<tr><th scope="row">'+esc(x.title)+'</th>'
     +stages.map(([,route,check])=>'<td>'+btn(check(x)?"Selesai":"Belum","go:"+route,"link")+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>'
     :'<p class="muted">Impor artikel sumber untuk melihat progres per publikasi.</p>'+btn("Impor referensi","import"))+'</section></div></div>';
+  bindPipeline();
   bindAgentic();
   bindFramework(editable);
   const registration=$("#prospero-form");
@@ -614,7 +771,9 @@ function linkedProsperoData(project){
     original_title:project.language==="Indonesia"?project.name:"",
     intervention:framework.intervention||framework.exposure,comparison:framework.comparison,
     outcomes:framework.outcome||meta?.outcome,
-    eligibility:criteria&&!criteria.startsWith("Draf protokol —")?criteria:"",
+    eligibility:[criteria&&!criteria.startsWith("Draf protokol —")?criteria:"",
+      methods.publicationYears?"Tahun publikasi yang disertakan: "+publicationYearSummary(methods.publicationYears)+".":""]
+      .filter(Boolean).join("\n\n"),
     extraction:project.columns.length?"Kolom ekstraksi di Matriks Bukti: "+project.columns.join(", "):"",
     bias:instruments.length?"Instrumen tercatat di Critical Appraisal: "+instruments.join(", "):"",
     synthesis:meta?.result?["Model meta-analisis di proyek: "+(meta.model==="fixed"?"efek tetap":"efek acak"),

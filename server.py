@@ -1,7 +1,7 @@
 """Litreva single-user research workspace. Bind only to the loopback interface."""
 import argparse
 from collections import OrderedDict, deque
-from threading import Lock
+from threading import Event, Lock, Thread
 from time import monotonic
 import base64
 import json
@@ -11,6 +11,7 @@ import re
 import secrets
 import sqlite3
 import ssl
+import urllib.error
 import sys
 import uuid
 import webbrowser
@@ -28,6 +29,8 @@ import semantic
 import visual_evidence
 import orcid_login
 import library_connectors
+import manuscript
+import pipeline
 import plagcheck
 import library
 import detector
@@ -97,6 +100,106 @@ def select_provider(user):
     if owner not in AI_SETTINGS:
         AI_SETTINGS[owner] = saved_provider(user)
     intelligence.provider_config.set(AI_SETTINGS[owner])
+    hydrate_secrets(user)
+
+
+SECRET_NAMES = ("scopus", "wos", "openalex", "semantic")
+HYDRATED = set()
+
+
+def secret_owner(user):
+    return str(user["id"]) if user else "local"
+
+
+def secrets_saved(user, name, value=None, *, remove=False):
+    """Keys kept on this PC, encrypted for the current Windows user (same protection as the AI provider)."""
+    if sys.platform != "win32":
+        raise ValueError("Penyimpanan kunci tersedia di Litreva Windows.")
+    with db() as connection:
+        connection.execute("CREATE TABLE IF NOT EXISTS saved_secrets (owner TEXT, name TEXT, value BLOB NOT NULL, PRIMARY KEY(owner, name))")
+        if remove:
+            connection.execute("DELETE FROM saved_secrets WHERE owner=? AND name=?", (secret_owner(user), name))
+        elif value is not None:
+            connection.execute("INSERT OR REPLACE INTO saved_secrets VALUES (?, ?, ?)",
+                               (secret_owner(user), name, provider_storage.protect(json.dumps(value).encode())))
+
+
+def ai_key_for(user, endpoint):
+    """Last known API key for this endpoint: current session, saved provider, or the per-endpoint vault."""
+    current = AI_SETTINGS.get(provider_owner(user)) or {}
+    if current.get("LITREVA_AI_URL") == endpoint and current.get("LITREVA_AI_KEY"):
+        return current["LITREVA_AI_KEY"]
+    saved = saved_provider(user) or {}
+    if saved.get("LITREVA_AI_URL") == endpoint and saved.get("LITREVA_AI_KEY"):
+        return saved["LITREVA_AI_KEY"]
+    if sys.platform == "win32":
+        try:
+            for item in presets(user).values():
+                if item.get("LITREVA_AI_URL") == endpoint and item.get("LITREVA_AI_KEY"):
+                    return item["LITREVA_AI_KEY"]
+        except (ValueError, sqlite3.Error):
+            pass
+        try:
+            with db() as connection:
+                connection.execute("CREATE TABLE IF NOT EXISTS saved_secrets (owner TEXT, name TEXT, value BLOB NOT NULL, PRIMARY KEY(owner, name))")
+                row = connection.execute("SELECT value FROM saved_secrets WHERE owner=? AND name=?",
+                                         (secret_owner(user), "aikey:" + endpoint)).fetchone()
+            if row:
+                return str(json.loads(provider_storage.protect(row[0], decrypt=True)))
+        except (ValueError, AttributeError, sqlite3.Error):
+            pass
+    return ""
+
+
+def presets(user, name=None, settings=None, *, remove=False):
+    """Named provider+model presets, each encrypted for this Windows user. No name -> list of all."""
+    if sys.platform != "win32":
+        raise ValueError("Preset tersedia di Litreva Windows.")
+    owner = provider_owner(user)
+    with db() as connection:
+        connection.execute("CREATE TABLE IF NOT EXISTS ai_presets (owner TEXT, name TEXT, settings BLOB NOT NULL, PRIMARY KEY(owner, name))")
+        if name is None:
+            found = {}
+            for key, blob in connection.execute("SELECT name, settings FROM ai_presets WHERE owner=? ORDER BY name", (owner,)):
+                try:
+                    found[key] = json.loads(provider_storage.protect(blob, decrypt=True))
+                except (ValueError, AttributeError):
+                    continue
+            return found
+        if remove:
+            connection.execute("DELETE FROM ai_presets WHERE owner=? AND name=?", (owner, name))
+        elif settings is not None:
+            connection.execute("INSERT OR REPLACE INTO ai_presets VALUES (?, ?, ?)", (owner, name, provider_storage.protect(json.dumps(settings).encode())))
+        else:
+            row = connection.execute("SELECT settings FROM ai_presets WHERE owner=? AND name=?", (owner, name)).fetchone()
+            return json.loads(provider_storage.protect(row[0], decrypt=True)) if row else None
+
+
+def hydrate_secrets(user):
+    """Load saved keys into memory once per account after a restart."""
+    owner = secret_owner(user)
+    if owner in HYDRATED or sys.platform != "win32":
+        return
+    ident = user["id"] if user else None
+    try:
+        with db() as connection:
+            connection.execute("CREATE TABLE IF NOT EXISTS saved_secrets (owner TEXT, name TEXT, value BLOB NOT NULL, PRIMARY KEY(owner, name))")
+            rows = connection.execute("SELECT name, value FROM saved_secrets WHERE owner=?", (owner,)).fetchall()
+        for name, blob in rows:
+            try:
+                value = json.loads(provider_storage.protect(blob, decrypt=True))
+            except (ValueError, AttributeError):
+                continue
+            if name == "scopus" and isinstance(value, list) and len(value) == 2:
+                SCOPUS_KEYS[ident] = tuple(map(str, value))
+            elif name == "wos" and isinstance(value, str):
+                WOS_KEYS[ident] = value
+            elif name in ("openalex", "semantic") and isinstance(value, str):
+                label = "OpenAlex" if name == "openalex" else "Semantic Scholar"
+                SEARCH_KEYS[ident] = {**SEARCH_KEYS.get(ident, {}), label: value}
+    except sqlite3.Error:
+        return
+    HYDRATED.add(owner)
 
 
 def scopus_info(user):
@@ -140,6 +243,96 @@ def insert(p, user=None, pdfs=()):
         c.executemany("INSERT OR IGNORE INTO pdfs VALUES(?,?,?)", ((p["id"],ident,data) for ident,data in pdfs))
 
 
+PIPELINES = {}
+PIPELINE_LOCK = Lock()
+
+
+class PipelineEnv:
+    """Storage and network access for one background review run."""
+
+    def __init__(self, project_id, user, stop):
+        self.project_id, self.user, self.stop = project_id, user, stop
+
+    def load(self):
+        with db() as c:
+            row=c.execute("SELECT content FROM projects WHERE id=? AND id NOT IN (SELECT project FROM trashed_projects)",
+                          (self.project_id,)).fetchone()
+        if not row:
+            raise ValueError("Proyek tidak ditemukan.")
+        return json.loads(row[0])
+
+    def update(self, change, pdfs=()):
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT content FROM projects WHERE id=? AND id NOT IN (SELECT project FROM trashed_projects)",
+                          (self.project_id,)).fetchone()
+            if not row:
+                raise ValueError("Proyek tidak ditemukan.")
+            project=json.loads(row[0])
+            change(project)
+            project.update(rev=project["rev"]+1,updated=now())
+            c.execute("UPDATE projects SET content=?,rev=? WHERE id=?",(json.dumps(project),project["rev"],self.project_id))
+            c.executemany("INSERT OR IGNORE INTO pdfs VALUES(?,?,?)",((self.project_id,ident,data) for ident,data in pdfs))
+        return project
+
+    def merge(self, project, records):
+        merge(project,records)
+
+    def search(self, *args, **kwargs):
+        keys=SEARCH_KEYS.get(self.user["id"] if self.user else None,{})
+        return discovery.search(*args,scopus_credentials=scopus_info(self.user),wos_key=wos_info(self.user),
+                                openalex_key=keys.get("OpenAlex",""),semantic_key=keys.get("Semantic Scholar",""),**kwargs)
+
+    def retrieve(self, paper):
+        keys=SEARCH_KEYS.get(self.user["id"] if self.user else None,{})
+        return library.retrieve_open_pdf(paper,keys.get("OpenAlex",""))
+
+    def official(self):
+        return TEAM.decisions(self.project_id,self.user) if TEAM.status(self.user)["enabled"] else None
+
+    def excluded(self):
+        return set(TEAM.excluded(self.project_id)) if TEAM.status(self.user)["enabled"] else set()
+
+    def stopped(self):
+        return self.stop.is_set()
+
+
+def pipeline_running(project_id):
+    job=PIPELINES.get(project_id)
+    return bool(job and job[0].is_alive())
+
+
+def start_pipeline(project_id, user, request):
+    if request.get("consent") is not True:
+        raise ValueError("Setujui protokol dan pengiriman materi ke layanan yang dipilih.")
+    if not intelligence.provider_info()["configured"]:
+        raise ValueError("Aktifkan Penyedia AI di Pengaturan ruang kerja.")
+    settings=pipeline.options(request.get("options"))
+    provider=AI_SETTINGS.get(provider_owner(user))
+    with PIPELINE_LOCK:
+        if pipeline_running(project_id):
+            raise ValueError("Alur otomatis sedang berjalan untuk proyek ini.")
+        stop=Event()
+        env=PipelineEnv(project_id,user,stop)
+        if (env.load()["methods"].get("generation") or {}).get("kind")!="systematic":
+            raise ValueError("Alur otomatis saat ini hanya untuk systematic review.")
+
+        def prepare(project):
+
+            project["methods"].setdefault("pipeline",{}).update(status="running",items=[],options=settings,
+                                                                message="Memulai alur.",updated=now())
+        project=env.update(prepare)
+
+        def work():
+            intelligence.provider_config.set(provider)
+            pipeline.run(env,settings)
+
+        thread=Thread(target=work,daemon=True)
+        PIPELINES[project_id]=(thread,stop)
+        thread.start()
+    return project
+
+
 def seed():
     with db() as c:
         if c.execute("SELECT 1 FROM projects LIMIT 1").fetchone():
@@ -148,18 +341,36 @@ def seed():
     insert(p)
 
 
+def report_key(item):
+    """Title, year and first author; None when too little is known to call two records the same."""
+    title = "".join(ch for ch in str(item.get("title") or "").casefold() if ch.isalnum())
+    authors = str(item.get("authors") or "").split(";")[0].split(",")[0].split()
+    year = str(item.get("year") or "").strip()[:4]
+    return (title, year, authors[-1].casefold()) if len(title) >= 30 and year and authors else None
+
+
 def merge(p, papers):
-    ids, dois = {}, {}
+    ids, dois, reports = {}, {}, {}
     def index(position, item):
         ids.setdefault(item["id"], position)
         doi = library._doi(item.get("doi"))
         if doi:
             dois[doi] = min(dois.get(doi, position), position)
+        key = report_key(item)
+        if key:
+            reports.setdefault(key, position)
     for position, item in enumerate(p["papers"]):
         index(position, item)
+    targets = []
     for paper in papers:
         end = len(p["papers"])
         position = min(ids.get(paper["id"], end), dois.get(library._doi(paper.get("doi")), end))
+        match = reports.get(report_key(paper), end)
+        if position == end and match < end:
+            # Two different DOIs mean two different publications, whatever the title says.
+            first, second = library._doi(paper.get("doi")), library._doi(p["papers"][match].get("doi"))
+            if not (first and second and first != second):
+                position = match
         if position < end:
             old = p["papers"][position]
             for key in ["abstract", "doi", "year", "authors", "pages", "references", "keywords", "journal", "citation_count",
@@ -174,6 +385,8 @@ def merge(p, papers):
         else:
             p["papers"].append(paper)
             index(position, paper)
+        targets.append(p["papers"][position]["id"])
+    return targets
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -290,12 +503,21 @@ class Handler(BaseHTTPRequestHandler):
                 trace=AI_TRACES.get(key)
                 events=list(trace[1]) if trace and monotonic()-trace[0]<900 else []
             return self.send(200, {"events":events})
+        if path == "/api/provider-presets":
+            TEAM.require_login(user)
+            active = AI_SETTINGS.get(provider_owner(user)) or {}
+            items = []
+            for label, s in (presets(user) if sys.platform == "win32" else {}).items():
+                items.append({"name": label, "url": s.get("LITREVA_AI_URL", ""), "model": s.get("LITREVA_AI_MODEL", ""),
+                              "host": urlsplit(s.get("LITREVA_AI_URL", "")).hostname or "", "has_key": bool(s.get("LITREVA_AI_KEY")),
+                              "active": bool(active.get("LITREVA_AI_URL") == s.get("LITREVA_AI_URL") and active.get("LITREVA_AI_MODEL") == s.get("LITREVA_AI_MODEL"))})
+            return self.send(200, {"items": items})
         if path == "/api/provider":
             TEAM.require_login(user)
             saved = saved_provider(user) or {}
             return self.send(200, {"url":saved.get("LITREVA_AI_URL",""), "model":saved.get("LITREVA_AI_MODEL",""),
                 "embedding":saved.get("LITREVA_EMBED_MODEL",""), "vision":saved.get("LITREVA_VISION_MODEL",""),
-                "has_key":bool(saved.get("LITREVA_AI_KEY")), "can_save":sys.platform=="win32"})
+                "has_key":bool(saved.get("LITREVA_AI_KEY") or (saved.get("LITREVA_AI_URL") and ai_key_for(user, saved["LITREVA_AI_URL"]))), "can_save":sys.platform=="win32"})
         if path == "/api/detector":
             TEAM.require_login(user)
             return self.send(200,detector.info())
@@ -313,9 +535,10 @@ class Handler(BaseHTTPRequestHandler):
                     projects.append({k:project[k] for k in ("id","name","question","updated","rev")} |
                         {"count":len(project["papers"]),"progress":generation.progress(project),"access_role":role})
             provider = intelligence.provider_info()
-            return self.send(200,{"projects":projects,"ai":provider["configured"],"provider":provider["host"],
+            return self.send(200,{"projects":projects,"ai":provider["configured"],"provider":provider["host"],"model":provider["model"],
                                   "embedding":provider.get("embedding_model",""),"vision":provider.get("vision_model",""),
-                                  "scopus":bool(scopus_info(user)[0]),"wos":bool(wos_info(user))})
+                                  "scopus":bool(scopus_info(user)[0]),"wos":bool(wos_info(user)),
+                                  "can_save":sys.platform=="win32"})
         if path == "/api/projects/trash":
             TEAM.require_login(user)
             result=[]
@@ -464,10 +687,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,generation.polish(a))
             if action == "/api/generate/plan":
                 return self.send(200,generation.plan(a))
+            if action == "/api/generate/read-draft":
+                raw=base64.b64decode(a["file"],validate=True)
+                if len(raw)>16*1024*1024:
+                    raise ValueError("Batas naskah 16 MB.")
+                filename=str(a.get("filename") or "").lower()
+                if filename.endswith(".docx"):
+                    from docx import Document
+                    content="\n\n".join(paragraph.text for paragraph in Document(io.BytesIO(raw)).paragraphs)
+                elif filename.endswith((".txt",".md")):
+                    content=raw.decode("utf-8-sig")
+                else:
+                    raise ValueError("Pilih naskah DOCX, TXT, atau Markdown.")
+                if not content.strip():
+                    raise ValueError("Naskah tidak memiliki teks yang dapat dibaca.")
+                return self.send(200,{"text":content})
             if action == "/api/generate/project":
                 attachments=a.get("attachments",[])
                 if not isinstance(attachments,list) or len(attachments)>6:
                     raise ValueError("Lampirkan maksimal enam dokumen.")
+                if a.get("referenceMode")=="import" and (not attachments or a.get("sources")
+                        or any(not str(item.get("source") or "").strip() for item in attachments)):
+                    raise ValueError("Mode impor membutuhkan berkas dan nama basis data untuk setiap berkas.")
                 task=generation.plan(a|{"attachment_count":len(attachments)}, suggest=False)
                 task["publicationYears"]=generation.publication_year_range(a.get("publicationYears"))
                 searching=task["goal"] in generation.SEARCH_GOALS and bool(task["sources"])
@@ -484,8 +725,11 @@ class Handler(BaseHTTPRequestHandler):
                 for item in attachments:
                     filename=Path(str(item["name"])).name
                     suffix=Path(filename).suffix.lower()
-                    if suffix not in (".pdf",".ris",".bib",".bibtex"):
-                        raise ValueError("Lampiran harus berformat PDF, RIS, atau BibTeX.")
+                    if suffix not in (".pdf",".ris",".bib",".bibtex",".txt",".doi"):
+                        raise ValueError("Lampiran harus berformat PDF, RIS, BibTeX, TXT, atau DOI.")
+                    source=str(item.get("source") or "").strip()
+                    if len(source)>120:
+                        raise ValueError("Nama basis data terlalu panjang.")
                     raw=base64.b64decode(item["content"],validate=True)
                     total+=len(raw)
                     if total>24*1024*1024:
@@ -494,9 +738,14 @@ class Handler(BaseHTTPRequestHandler):
                         records=library.ingest(filename,raw)
                     except ValueError as error:
                         raise ValueError(f"{filename}: {error}") from error
-                    merge(project,records)
+                    if source:
+                        for record in records:
+                            record["origins"]=list(dict.fromkeys((record.get("origins") or [])+[source]))
+                        project["methods"].setdefault("importedSearches",[]).append(
+                            {"source":source,"filename":filename,"count":len(records),"at":now()})
+                    targets=merge(project,records)
                     if suffix==".pdf":
-                        pdfs.append((records[0]["id"],raw))
+                        pdfs.append((targets[0],raw))
                 keys=SEARCH_KEYS.get(user["id"] if user else None,{})
                 generation.prepare(project,task,partial(discovery.search,scopus_credentials=scopus_info(user),wos_key=wos_info(user),
                     openalex_key=keys.get("OpenAlex",""),semantic_key=keys.get("Semantic Scholar","")),merge,now())
@@ -521,6 +770,11 @@ class Handler(BaseHTTPRequestHandler):
                     if key and (len(key)>512 or any(not 33<=ord(char)<=126 for char in key)):
                         raise ValueError("Format kunci API tidak valid.")
                     SEARCH_KEYS[ident]=keys={**keys,source:key}
+                    stored="openalex" if source=="OpenAlex" else "semantic"
+                    if key and a.get("save") is True:
+                        secrets_saved(user,stored,key)
+                    elif sys.platform=="win32":
+                        secrets_saved(user,stored,remove=True)
                 return self.send(200,{source:bool(keys.get(source) or os.getenv(variable)) for source,variable in names.items()})
             if action == "/api/search/export":
                 TEAM.require(user,a["id"],"read")
@@ -532,7 +786,9 @@ class Handler(BaseHTTPRequestHandler):
                          for paper in papers if isinstance(paper,dict) and paper.get("title")]
                 return self.send(200,library._references(fmt,records),"text/plain; charset=utf-8")
             if action == "/api/explore":
-                return self.send(200,discovery.explore(a.get("doi"),a.get("alex_id"),a["relation"],a.get("page",0)))
+                keys=SEARCH_KEYS.get(user["id"] if user else None,{})
+                return self.send(200,discovery.explore(a.get("doi"),a.get("alex_id"),a["relation"],a.get("page",0),
+                                                      credential=keys.get("OpenAlex","")))
             if action == "/api/meta":
                 return self.send(200,review_tools.meta(a["studies"],a["model"],a["measure"]))
             if action == "/api/chart-data":
@@ -541,23 +797,104 @@ class Handler(BaseHTTPRequestHandler):
                 ident=user["id"] if user else None
                 if a.get("clear") is True:
                     WOS_KEYS.pop(ident,None)
+                    if sys.platform=="win32":
+                        secrets_saved(user,"wos",remove=True)
                 else:
                     key=str(a.get("key") or "").strip()
                     if not key or len(key)>512 or any(not 33<=ord(char)<=126 for char in key):
                         raise ValueError("Masukkan kunci Clarivate Starter yang valid.")
                     WOS_KEYS[ident]=key
+                    if a.get("save") is True:
+                        secrets_saved(user,"wos",key)
+                    elif sys.platform=="win32":
+                        secrets_saved(user,"wos",remove=True)
                 return self.send(200,{"configured":bool(wos_info(user))})
             if action == "/api/scopus-config":
                 ident=user["id"] if user else None
                 if a.get("clear") is True:
                     SCOPUS_KEYS.pop(ident,None)
+                    if sys.platform=="win32":
+                        secrets_saved(user,"scopus",remove=True)
                 else:
                     key, token = (str(a.get(field) or "").strip() for field in ("key","token"))
                     if not key or any(len(value)>512 or any(not 33<=ord(char)<=126 for char in value)
                                       for value in (key,token)):
                         raise ValueError("Masukkan API key dan token institusi yang valid.")
                     SCOPUS_KEYS[ident]=(key,token)
+                    if a.get("save") is True:
+                        secrets_saved(user,"scopus",[key,token])
+                    elif sys.platform=="win32":
+                        secrets_saved(user,"scopus",remove=True)
                 return self.send(200,{"configured":bool(scopus_info(user)[0])})
+            if action == "/api/provider-key":
+                # Shows the key the user saved themselves, only to the logged-in owner of this workspace.
+                return self.send(200, {"key": ai_key_for(user, str(a.get("url", "")).strip().rstrip("/"))})
+            if action == "/api/provider-test":
+                endpoint = str(a.get("url", "")).strip().rstrip("/")
+                parsed = urlsplit(endpoint)
+                if not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or not (parsed.scheme == "https" or parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")):
+                    return self.send(200, {"ok": False, "error": "Base URL harus diawali https:// dan tanpa tanda tanya, kunci, atau spasi. Contoh: https://generativelanguage.googleapis.com/v1beta/openai"})
+                if not str(a.get("model", "")).strip():
+                    return self.send(200, {"ok": False, "error": "Nama model wajib diisi."})
+                key = str(a.get("key", "")) or ai_key_for(user, endpoint)
+                try:
+                    result = intelligence.test_provider(dict(LITREVA_AI_KIND="", LITREVA_AI_URL=endpoint, LITREVA_AI_KEY=key,
+                        LITREVA_AI_MODEL=str(a["model"]).strip(), LITREVA_EMBED_MODEL="", LITREVA_VISION_MODEL=""))
+                except ValueError as error:
+                    return self.send(200, {"ok": False, "error": str(error), "has_key": bool(key)})
+                return self.send(200, {**result, "has_key": bool(key)})
+            if action in ("/api/scopus-test", "/api/wos-test"):
+                scopus_mode = action == "/api/scopus-test"
+                key, token = (str(a.get(field) or "").strip() for field in ("key", "token"))
+                if not key:
+                    key, token = (scopus_info(user) if scopus_mode else (wos_info(user), ""))
+                if not key:
+                    return self.send(200, {"ok": False, "error": "Belum ada kunci untuk diuji. Masukkan kunci dulu."})
+                started = monotonic()
+                try:
+                    if scopus_mode:
+                        discovery.scopus("climate", None, None, 0, (key, token))
+                    else:
+                        discovery.web_of_science("climate", None, None, 0, key)
+                except urllib.error.HTTPError as error:
+                    hint = {401: "Kunci ditolak (401). Periksa kunci API dan token institusi.",
+                            403: "Akses ditolak (403). Kunci valid tetapi tidak punya hak untuk layanan ini, atau jaringan kampus/VPN diperlukan.",
+                            429: "Kuota habis atau terlalu banyak permintaan (429)."}.get(error.code, f"Server mengembalikan HTTP {error.code}.")
+                    return self.send(200, {"ok": False, "error": hint})
+                except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+                    return self.send(200, {"ok": False, "error": "Layanan tidak dapat dijangkau atau jawabannya tidak dikenali."})
+                return self.send(200, {"ok": True, "ms": int((monotonic() - started) * 1000)})
+            if action in ("/api/provider-preset", "/api/provider-preset/use", "/api/provider-preset/delete"):
+                label = str(a.get("name", "")).strip()[:60]
+                if not label:
+                    raise ValueError("Nama preset wajib diisi.")
+                if action.endswith("/delete"):
+                    presets(user, label, remove=True)
+                    return self.send(200, {"ok": True})
+                if action.endswith("/use"):
+                    settings = presets(user, label)
+                    if not settings:
+                        raise ValueError("Preset tidak ditemukan.")
+                    AI_SETTINGS[provider_owner(user)] = settings
+                    intelligence.provider_config.set(settings)
+                    saved_provider(user, settings)
+                    return self.send(200, intelligence.provider_info())
+                endpoint = str(a.get("url", "")).strip().rstrip("/")
+                parsed = urlsplit(endpoint)
+                if not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or not (parsed.scheme == "https" or parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")):
+                    raise ValueError("Base URL harus diawali https:// dan tanpa tanda tanya, kunci, atau spasi. Contoh: https://generativelanguage.googleapis.com/v1beta/openai")
+                if not str(a.get("model", "")).strip():
+                    raise ValueError("Nama model wajib diisi.")
+                key = str(a.get("key", ""))
+                previous = presets(user, label) or {}
+                if not key and previous.get("LITREVA_AI_URL") == endpoint:
+                    key = previous.get("LITREVA_AI_KEY", "")
+                if not key:
+                    key = ai_key_for(user, endpoint)
+                presets(user, label, dict(LITREVA_AI_KIND="", LITREVA_AI_URL=endpoint, LITREVA_AI_KEY=key,
+                    LITREVA_AI_MODEL=str(a["model"]).strip(), LITREVA_EMBED_MODEL=str(a.get("embedding") or "").strip()[:120],
+                    LITREVA_VISION_MODEL=str(a.get("vision") or "").strip()[:120]))
+                return self.send(200, {"ok": True})
             if action == "/api/provider":
                 if a.get("kind") == "codex":
                     settings = {"LITREVA_AI_KIND":"codex"}
@@ -569,20 +906,21 @@ class Handler(BaseHTTPRequestHandler):
                 endpoint=str(a.get("url","")).strip().rstrip("/")
                 parsed=urlsplit(endpoint)
                 if not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or not (parsed.scheme=="https" or parsed.scheme=="http" and parsed.hostname in ("localhost","127.0.0.1","::1")):
-                    raise ValueError("Gunakan endpoint HTTPS atau HTTP localhost.")
+                    raise ValueError("Base URL harus diawali https:// dan tanpa tanda tanya, kunci, atau spasi. Contoh: https://generativelanguage.googleapis.com/v1beta/openai")
                 if not str(a.get("model","")).strip():
                     raise ValueError("Nama model wajib diisi.")
                 settings=dict(LITREVA_AI_KIND="",LITREVA_AI_URL=endpoint,LITREVA_AI_KEY=str(a.get("key","")),
                     LITREVA_AI_MODEL=str(a["model"]).strip(),LITREVA_EMBED_MODEL=str(a.get("embedding") or "").strip()[:120],
                     LITREVA_VISION_MODEL=str(a.get("vision") or "").strip()[:120])
-                if a.get("reuse_key") is True and not settings["LITREVA_AI_KEY"]:
-                    saved = saved_provider(user) or {}
-                    if saved.get("LITREVA_AI_URL") == endpoint:
-                        settings["LITREVA_AI_KEY"] = saved.get("LITREVA_AI_KEY","")
+                if not settings["LITREVA_AI_KEY"]:
+                    # A blank key never erases one already known for this endpoint.
+                    settings["LITREVA_AI_KEY"] = ai_key_for(user, endpoint)
                 if a.get("save") is True:
                     if sys.platform != "win32":
                         raise ValueError("Penyimpanan penyedia tersedia di Litreva Windows.")
                     saved_provider(user, settings)
+                    if settings["LITREVA_AI_KEY"]:
+                        secrets_saved(user, "aikey:" + endpoint, settings["LITREVA_AI_KEY"])
                 AI_SETTINGS[provider_owner(user)] = settings
                 intelligence.provider_config.set(settings)
                 return self.send(200,intelligence.provider_info())
@@ -592,10 +930,26 @@ class Handler(BaseHTTPRequestHandler):
             if not row:
                 return self.send(404, {"error":"Proyek tidak ditemukan."})
             p = json.loads(row[0])
+            if action in ("/api/pipeline/status","/api/pipeline/stop"):
+                if action.endswith("/stop") and pipeline_running(p["id"]):
+                    PIPELINES[p["id"]][1].set()
+                state=p["methods"].get("pipeline") or {}
+                running=pipeline_running(p["id"])
+                if state.get("status")=="running" and not running:
+                    # The run may have finished after this row was read, or the app was closed.
+                    with db() as c:
+                        p=json.loads(c.execute("SELECT content FROM projects WHERE id=?",(p["id"],)).fetchone()[0])
+                    state=p["methods"].get("pipeline") or {}
+                    if state.get("status")=="running":
+                        state={**state,"status":"interrupted","message":"Alur terhenti karena aplikasi ditutup. Klik Lanjutkan."}
+                shown={key:state.get(key) for key in ("status","stage","message","items","log")}
+                return self.send(200,{**shown,"running":running,"rev":p["rev"]})
             uploaded_pdf=None
             rev = p["rev"]
             if a.get("rev") != rev:
                 return self.send(409, {"error":"Proyek berubah di tab lain. Salin suntingan Anda sebelum memuat ulang."})
+            if action == "/api/pipeline/start":
+                return self.send(200,start_pipeline(p["id"],user,a)|{"access_role":"owner"})
             if action == "/api/projects/export":
                 fmt=a.get("format")
                 with db() as c:
@@ -609,6 +963,10 @@ class Handler(BaseHTTPRequestHandler):
                 data,mime=project_transfer.export(p,pdfs,fmt)
                 return self.send(200,data,mime,"litreva."+fmt)
             official = TEAM.excluded(p["id"]) if TEAM.status(user)["enabled"] else set()
+            if action == "/api/readiness":
+                view=manuscript.without(p,official)
+                return self.send(200,{"checks":manuscript.readiness(view),"agreement":manuscript.agreement(view),
+                                      "certainty":manuscript.certainty(view)[1]})
             if action in {"/api/no-ref/suggest","/api/no-ref/revise"}:
                 decisions=TEAM.decisions(p["id"],user) if TEAM.status(user)["enabled"] else None
                 methods=p["methods"]
@@ -629,14 +987,15 @@ class Handler(BaseHTTPRequestHandler):
                 project["papers"]=[{k:v for k,v in paper.items() if k!="excluded"} for paper in p["papers"]]
                 project["methods"]={
                     "generation":{**prior_generation,"kind":review_kind,"goal":prior_generation.get("goal","paper"),
-                                  "sources":prior_generation.get("sources",[]),"warnings":[]},
+                                  "sources":revision["sources"],"warnings":[]},
+                    "discoverySources":revision["sources"],
                     "framework":revision["framework"], "agentic":{"criteria":revision["criteria"]+
                         ["Studi tidak memenuhi kondisi eksklusi ini: "+line.strip()
                          for line in revision["exclusion"].splitlines() if line.strip()],"screening":{}},
                     "duplicateRecords":methods.get("duplicateRecords",{}),
                     "protocols":[{"v":1,"at":now(),"text":revision["rationale"]+"\n\nInklusi\n"
                                   +"\n".join(revision["criteria"])+"\n\nEksklusi\n"+revision["exclusion"]}],
-                    "protocolRevision":{"source":p["id"],"source_rev":rev,"query":revision["query"],"at":now()},
+                    "protocolRevision":{"source":p["id"],"source_rev":rev,"query":revision["query"],"sources":revision["sources"],"at":now()},
                 }
                 with db() as c:
                     pdfs=c.execute("SELECT paper,content FROM pdfs WHERE project=?",(p["id"],)).fetchall()
@@ -820,12 +1179,19 @@ class Handler(BaseHTTPRequestHandler):
                     (agent.get("unavailable") or {}).pop(paper["id"],None)
                 elif a.get("finalize_unretrieved") is True and status["status"]=="needs_access":
                     agent.setdefault("unavailable",{})[paper["id"]]=status["at"]
+                else:
+                    (agent.get("unavailable") or {}).pop(paper["id"],None)
             elif action == "/api/import":
                 if a.get("file") is not None:
                     data=base64.b64decode(a["file"],validate=True)
                     papers = library.ingest(Path(a["filename"]).name,data)
                 else:
                     papers = a["papers"]
+                if len(papers)==1 and (not papers[0].get("doi") or not papers[0].get("abstract")):
+                    try:
+                        discovery.complete_paper_metadata(papers[0])
+                    except (OSError,ValueError,RuntimeError,KeyError,TypeError):
+                        pass
                 for item in papers:
                     origin=a.get("filename") or item.get("source")
                     origins=item.setdefault("origins",[])
@@ -834,11 +1200,17 @@ class Handler(BaseHTTPRequestHandler):
                     item.setdefault("role", "evidence")
                     if a.get("role") == "example":
                         item["role"] = "example"
-                merge(p,papers)
+                targets=merge(p,papers)
                 if a.get("filename","").lower().endswith(".pdf"):
-                    item=papers[0]
-                    dest=next(x for x in p["papers"] if x["id"]==item["id"] or item.get("doi") and x.get("doi")==item["doi"])
-                    uploaded_pdf=(p["id"],dest["id"],data)
+                    uploaded_pdf=(p["id"],targets[0],data)
+            elif action == "/api/library/complete-metadata":
+                paper=next((item for item in p["papers"] if item["id"]==a.get("paper_id")),None)
+                if not paper:
+                    raise ValueError("Referensi tidak ditemukan.")
+                try:
+                    discovery.complete_paper_metadata(paper)
+                except (OSError,ValueError,RuntimeError,KeyError,TypeError):
+                    raise ValueError("Basis data metadata belum dapat diakses. Coba lagi.") from None
             elif action == "/api/extract":
                 paper = next((x for x in p["papers"] if x["id"] == a["paper_id"]),None)
                 if not paper or paper["id"] in (intelligence.excluded_ids(p)|official):
@@ -889,16 +1261,44 @@ class Handler(BaseHTTPRequestHandler):
                     if paper["id"] in official:
                         paper["excluded"]=True
                 return self.send(200,intelligence.draft(p,a.get("consent") is True, agentic_live=live))
+            elif action == "/api/claims/verify":
+                if a.get("consent") is not True:
+                    raise ValueError("Izinkan pengiriman klaim dan kutipannya ke penyedia AI.")
+                if not intelligence.provider_info()["configured"]:
+                    raise ValueError("Aktifkan Penyedia AI di Pengaturan ruang kerja.")
+                pending=intelligence.pending_claims(p)
+                if not pending:
+                    raise ValueError("Tidak ada klaim draf yang menunggu pemeriksaan.")
+                try:
+                    intelligence.verify_claims(pending)
+                except ValueError:
+                    # Keep the batches that were checked before the provider failed.
+                    if not any(c.get("support") for c in pending):
+                        raise
+            elif action == "/api/peer-review":
+                if a.get("consent") is not True:
+                    raise ValueError("Izinkan pengiriman naskah ke penyedia AI.")
+                if not intelligence.provider_info()["configured"]:
+                    raise ValueError("Aktifkan Penyedia AI di Pengaturan ruang kerja.")
+                p["methods"]["peerReview"]=manuscript.peer_review(manuscript.without(p,official))
+            elif action == "/api/prior-reviews":
+                keys=SEARCH_KEYS.get(user["id"] if user else None,{})
+                p["methods"]["priorReviews"]=manuscript.prior_reviews(p,lambda query,sources:discovery.search(
+                    query,sources,openalex_key=keys.get("OpenAlex",""),semantic_key=keys.get("Semantic Scholar","")))
             elif action == "/api/export":
-                if a.get("format") in ("docx","pdf"):
+                if a.get("format") in ("docx","pdf","package"):
                     p["citation_style"]=a.get("citation_style","existing")
                 excluded = intelligence.excluded_ids(p) | official
+                # A reviewer's latest judgement on a sentence overrides the AI verdict.
+                judged={r.get("text"):r.get("status") for r in (p["methods"].get("analysis") or {}).get("reviews") or []}
                 for claim in p["claims"]:
-                    if claim.get("stale") or claim.get("paper_id") in excluded:
+                    verdict=judged.get(claim.get("text")) or (claim.get("support") or {}).get("verdict")
+                    weak=verdict in ("partial","unsupported") and claim.get("text") and claim["text"] in p["draft"]
+                    if weak or claim.get("stale") or claim.get("paper_id") in excluded:
                         claim["needs_review"] = True
                 if a["format"] == "csv":
                     p["papers"] = [x for x in p["papers"] if x["id"] not in excluded]
-                content,mime,filename = library.export(a["format"],p)
+                content,mime,filename = library.export(a["format"],manuscript.without(p,official))
                 return self.send(200,content,mime,filename)
             else:
                 return self.send(404, {"error":"Operasi tidak ditemukan."})
@@ -937,5 +1337,5 @@ if __name__ == "__main__":
     if tls:
         server.socket=tls.wrap_socket(server.socket,server_side=True)
     if args.open:
-        webbrowser.open(f"{'https' if tls else 'http'}://127.0.0.1:{args.port}")
+        webbrowser.open(f"https://127.0.0.1:{args.port}" if tls else f"http://localhost:{args.port}")
     server.serve_forever()

@@ -106,7 +106,7 @@ function generationComposer() {
     +'<form id="generation-form" class="chat-composer"><label class="sr-only" for="research-prompt">Prompt riset</label>'
     +'<textarea id="research-prompt" name="prompt" required minlength="5" maxlength="4000" placeholder="Contoh: Buat tinjauan literatur tentang umpan balik AI pada tulisan mahasiswa."></textarea>'
     +'<div id="generation-files" class="chat-files" aria-live="polite"></div>'
-    +'<div class="chat-controls"><input type="file" id="generation-upload" class="sr-only" aria-label="Lampirkan referensi" multiple accept=".pdf,.ris,.bib,.bibtex">'
+    +'<div class="chat-controls"><input type="file" id="generation-upload" class="sr-only" aria-label="Lampirkan referensi" multiple accept=".pdf,.ris,.bib,.bibtex,.txt,.doi">'
     +'<label for="generation-upload" class="btn chat-attach">＋ Lampirkan</label>'
     +'<button type="button" class="btn" id="toggle-chat-options" aria-expanded="false" aria-controls="chat-options">'+esc(ui("Preferensi"))+'</button>'
     +polishButton("prompt","research-prompt","Prompt riset")
@@ -118,8 +118,11 @@ function generationComposer() {
     +'<label>Jenis artikel<select name="kind">'+generationOptions(generationTypes,"auto")+'</select></label>'
     +'<label>Bahasa<select name="language">'+generationOptions({Indonesia:"Indonesia",English:"English"},"Indonesia")+'</select></label></div>'
     +'<label id="generation-journal" hidden>Jurnal tujuan (opsional)<input name="journal" maxlength="180"></label>'
+    +'<label>Mode pekerjaan<select name="workMode"><option value="new">Mulai riset baru</option><option value="continue">Lanjutkan riset dari draf</option></select></label>'
+    +'<label id="generation-draft-field" hidden>Unggah draf DOCX, TXT, atau Markdown<input type="file" name="draftFile" accept=".docx,.txt,.md"></label>'
     +'<p id="generation-provider-hint" class="muted" hidden><button type="button" class="link" data-a="provider">Pengaturan penyedia AI</button></p>'
-    +'<fieldset><legend>Basis data</legend><div class="chat-sources">'+sourceOptions.map(source=>'<label class="checkline"><input type="checkbox" name="source" value="'+esc(source)+'" '+(["Crossref","OpenAlex"].includes(source)?"checked":"")+'> '+esc(source)+'</label>').join("")+'</div></fieldset>'
+    +'<label>Sumber referensi<select name="referenceMode"><option value="search">Cari melalui Litreva Search</option><option value="import">Impor metadata sendiri</option></select></label>'
+    +'<fieldset id="generation-databases"><legend>Basis data</legend><div class="chat-sources">'+sourceOptions.map(source=>'<label class="checkline"><input type="checkbox" name="source" value="'+esc(source)+'" '+(["Crossref","OpenAlex"].includes(source)?"checked":"")+'> '+esc(source)+'</label>').join("")+'</div></fieldset>'
     +'<label class="checkline" id="generation-consent" '+(catalog.ai?"":"hidden")+'><input type="checkbox" name="ai" '+(catalog.ai?"checked":"disabled")+'><span>Izinkan pengiriman prompt, kueri, dan kutipan ke <span id="generation-ai-host">'+esc(catalog.provider)+'</span></span></label>'
     +'</div></form><div class="chat-starters" aria-label="Pintasan riset">'
     +'<section><h3>Mulai dari tujuan</h3><div class="chat-shortcuts">'
@@ -154,6 +157,8 @@ function bindGenerationComposer() {
   const templates={narrative:"Buat review naratif tentang ",systematic:"Rancang systematic review untuk pertanyaan: ",
     scoping:"Rancang scoping review tentang ",meta:"Rancang meta-analisis untuk pertanyaan: ",empirical:"Rancang artikel penelitian empiris tentang "};
   function syncShortcuts(){
+    $("#generation-draft-field").hidden=form.elements.workMode.value!=="continue";
+    $("#generation-databases").hidden=form.elements.referenceMode.value==="import";
     const sources=new FormData(form).getAll("source");
     const publish=form.elements.goal.value==="publish";
     const agentic=$("#chat-agentic").getAttribute("aria-pressed")==="true";
@@ -248,15 +253,25 @@ function bindGenerationComposer() {
     event.preventDefault();
     const values=new FormData(event.currentTarget);
     run(async()=>{
-      const {prompt,goal,kind,language,journal}=Object.fromEntries(values);
+      const {prompt,goal,kind,language,journal,referenceMode,workMode}=Object.fromEntries(values);
       const attachments=[...files.files];
+      let draftText="";
+      if(workMode==="continue"){
+        const draft=form.elements.draftFile.files[0];
+        if(!draft||draft.size>16*1024*1024)throw Error("Pilih draf DOCX, TXT, atau Markdown hingga 16 MB.");
+        const encoded=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(",")[1]);reader.onerror=reject;reader.readAsDataURL(draft);});
+        draftText=(await json("/api/generate/read-draft",{filename:draft.name,file:encoded})).text;
+      }
+      if(referenceMode==="import"&&!attachments.length)throw Error("Lampirkan metadata referensi untuk mode impor.");
       if(attachments.length>6||attachments.reduce((sum,file)=>sum+file.size,0)>24*1024*1024)
         throw Error("Lampirkan maksimal enam dokumen dengan total 24 MB.");
       planning.hidden=false;
       form.setAttribute("aria-busy","true");
       try{
-        const plan=await json("/api/generate/plan",{prompt,goal,kind,language,journal,sources:values.getAll("source"),
+        const plan=await json("/api/generate/plan",{prompt:workMode==="continue"?prompt+"\n\nKonteks draf:\n"+draftText.slice(0,2000):prompt,goal,kind,language,journal,sources:referenceMode==="import"?[]:values.getAll("source"),
           agentic:agentic.getAttribute("aria-pressed")==="true",ai:values.get("ai")==="on",attachment_count:attachments.length});
+        plan.referenceMode=referenceMode;
+        plan.draftText=draftText;
         const selected=form.revelationIdea;
         if(!plan.agentic&&selected?.prompt===prompt){
           Object.assign(plan,{name:selected.idea.title,question:selected.idea.question,framework:selected.idea.framework,
@@ -352,7 +367,8 @@ function renderRevelation(result,kind,output){
           return '<li>'+(/^10\.\d{4,9}\/\S+$/.test(doi)?'<a href="https://doi.org/'+doi.split("/").map(part=>encodeURIComponent(part.toWellFormed())).join("/")+'" target="_blank" rel="noopener noreferrer">'+title+'</a>':title)
             +(meta?' <small class="muted">'+meta+'</small>':"")+'</li>';
         }).join("")+'</ul></details>':'')
-      +'<div><button type="button" class="primary" data-revelation-idea="'+i+'">Pakai ide ini</button></div></article>';
+      +'<div class="actions"><button type="button" class="primary" data-revelation-idea="'+i+'">Pakai ide ini</button>'
+      +'<button type="button" class="btn" data-revelation-idea="'+i+'" data-agentic="true">Lanjut ke Litreva Agentic</button></div></article>';
     }).join("");
     for(const button of list.querySelectorAll("[data-revelation-idea]"))button.onclick=()=>{
       const form=$("#generation-form"), idea=result.ideas[Number(button.dataset.revelationIdea)];
@@ -360,6 +376,7 @@ function renderRevelation(result,kind,output){
       prompt.value="Rancang "+generationTypes[kind]+" dengan judul “"+idea.title+"”.\n\n"+idea.question;
       form.revelationIdea={idea,prompt:prompt.value};
       form.elements.kind.value=kind;
+      if(button.dataset.agentic==="true"&&$("#chat-agentic").getAttribute("aria-pressed")!=="true")$("#chat-agentic").click();
       prompt.dispatchEvent(new Event("input",{bubbles:true}));
       dialog.close();
       prompt.focus();
@@ -375,6 +392,10 @@ function generationPreview(plan,attachments,transcript) {
     +'<section class="chat-reply"><h3>Tinjau rancangan Litreva</h3><form id="generation-preview" class="stack">'
     +'<p>'+esc(generationTypes[plan.kind])+' · '+esc(generationGoals[plan.goal])+' · '+esc(plan.language)+'</p>'
     +(attachments.length?'<p class="muted">'+attachments.length+' lampiran akan masuk ke pustaka proyek.</p>':"")
+    +(plan.draftText?'<p>Draf yang diunggah akan disimpan sebagai manuskrip awal proyek.</p>':"")
+    +(plan.referenceMode==="import"?'<fieldset class="stack"><legend>Asal metadata setiap berkas</legend>'
+      +attachments.map((file,index)=>'<label>'+esc(file.name)+'<input name="attachmentSource" maxlength="120" required placeholder="Contoh: PubMed, Scopus, atau basis data lain"></label>').join("")
+      +'<p class="muted thin">TXT dan DOI berisi satu DOI per baris. RIS dan BibTeX menyimpan metadata referensi.</p></fieldset>':"")
     +polishField("name","generate-name","Nama proyek",plan.name)+polishField("question","generate-question","Pertanyaan riset",plan.question,true)
     +input("Kerangka artikel","generate-outline",plan.outline,true)
     +(searching?polishField("query","generate-query","Kueri pencarian",plan.query)
@@ -385,12 +406,14 @@ function generationPreview(plan,attachments,transcript) {
       +Object.entries(plan.prospero).map(([field,text])=>'<h4>'+esc(({rationale:"Rasional",eligibility:"Kelayakan",outcomes:"Luaran",search:"Pencarian",screening:"Seleksi dan ekstraksi",bias:"Risiko bias",synthesis:"Sintesis",certainty:"Kepastian bukti",similar_reviews:"Tinjauan serupa"})[field]||field)+'</h4><p>'+esc(text)+'</p>').join("")
       +'</details>'+input("Syarat inklusi (satu per baris)","agentic-criteria",plan.criteria.join("\n"),true):"")
     +(plan.journal?'<p>Jurnal tujuan · '+esc(plan.journal)+'</p>':"")
+    +publicationYearFields(plan.publicationYears)
     +(plan.kind!=="narrative"&&["paper","publish"].includes(plan.goal)?
       '<p class="notice">Lihat prasyarat penulisan di Overview setelah proyek dibuat.</p>':"")
     +(plan.goal==="prospero"?'<p>Lengkapi metadata dan periksa kelayakan registrasi di Overview.</p>':"")
     +'<p id="generation-issue" role="status"></p><div class="actions"><button type="submit" class="primary">Buat proyek dari rancangan</button>'
     +'<button type="button" class="btn" id="generation-back">Ubah prompt</button></div></form></section>';
   $("#generate-name").focus();
+  bindPublicationYearFields($("#generation-preview"));
   bindPolish(transcript);
   $("#generation-back").onclick=()=>{transcript.replaceChildren();$("#research-prompt").focus();};
   $("#generation-preview").onsubmit=event=>{
@@ -399,20 +422,27 @@ function generationPreview(plan,attachments,transcript) {
       if(!$("#generate-name").value.trim()||!$("#generate-question").value.trim()||!$("#generate-outline").value.trim())
         throw Error("Lengkapi nama, pertanyaan riset, dan kerangka.");
       try{
-        const encoded=await Promise.all(attachments.map(file=>new Promise((resolve,reject)=>{
+        const sourceNames=[...$("#generation-preview").querySelectorAll('[name="attachmentSource"]')].map(field=>field.value.trim());
+        const encoded=await Promise.all(attachments.map((file,index)=>new Promise((resolve,reject)=>{
           const reader=new FileReader();
-          reader.onload=()=>resolve({name:file.name,content:reader.result.split(",")[1]});
+          reader.onload=()=>resolve({name:file.name,content:reader.result.split(",")[1],source:sourceNames[index]||""});
           reader.onerror=()=>reject(Error("Lampiran gagal dibaca: "+file.name));
           reader.readAsDataURL(file);
         })));
         const task={...plan,name:$("#generate-name").value,question:$("#generate-question").value,outline:$("#generate-outline").value,
-          query:$("#generate-query")?.value||"",search_consent:searching,attachments:encoded};
+          query:$("#generate-query")?.value||"",search_consent:searching,attachments:encoded,
+          publicationYears:selectedPublicationYears($("#generation-preview"))};
         if(plan.agentic&&["systematic","meta","scoping"].includes(plan.kind)){
           task.criteria=$("#agentic-criteria").value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
           if(task.criteria.length<1||task.criteria.length>12||task.criteria.some(line=>line.length>240))
             throw Error("Isi 1–12 syarat inklusi, maksimal 240 karakter per baris.");
         }
         p=await json("/api/generate/project",task);
+        if(plan.draftText){
+          p.draft=plan.draftText;
+          p.ai_history.push({at:new Date().toISOString(),action:"Impor draf untuk melanjutkan riset",model:"Naskah pengguna"});
+          await save();
+        }
       }catch(error){$("#generation-issue").textContent=error.message;throw error;}
       localStorage.setItem("litrevaProject",p.id);
       catalog.projects.unshift({...p,count:p.papers.length});
