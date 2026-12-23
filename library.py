@@ -20,6 +20,7 @@ from functools import lru_cache
 import xml.etree.ElementTree as ET
 
 import integrity
+import citations
 
 
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/[^\s<>\"\\]+", re.I)
@@ -739,13 +740,82 @@ def _csv(state):
 
 def _word(state):
     from docx import Document
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_COLOR_INDEX
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Mm, Pt, RGBColor
 
     def safe(text):
         return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", str(text or ""))
+
+    inline_markup = re.compile(
+        r"\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|<u>(.*?)</u>|<s>(.*?)</s>|<sup>(.*?)</sup>|"
+        r"<sub>(.*?)</sub>|<mark>(.*?)</mark>|\*(.+?)\*", re.I)
+
+    def add_runs(paragraph, text, bold=False, italic=False, underline=False,
+                 strike=False, superscript=False, subscript=False, highlight=False):
+        def style_run(run):
+            if bold: run.bold = True
+            if italic: run.italic = True
+            if underline: run.underline = True
+            if strike: run.font.strike = True
+            if superscript: run.font.superscript = True
+            if subscript: run.font.subscript = True
+            if highlight: run.font.highlight_color = WD_COLOR_INDEX.YELLOW
+
+        value = safe(text)
+        position = 0
+        for match in inline_markup.finditer(value):
+            if match.start() > position:
+                style_run(paragraph.add_run(value[position:match.start()]))
+            if match.group(1) is not None:
+                add_runs(paragraph, match.group(1), True, True, underline, strike, superscript, subscript, highlight)
+            elif match.group(2) is not None:
+                add_runs(paragraph, match.group(2), True, italic, underline, strike, superscript, subscript, highlight)
+            elif match.group(3) is not None:
+                add_runs(paragraph, match.group(3), bold, italic, True, strike, superscript, subscript, highlight)
+            elif match.group(4) is not None:
+                add_runs(paragraph, match.group(4), bold, italic, underline, True, superscript, subscript, highlight)
+            elif match.group(5) is not None:
+                add_runs(paragraph, match.group(5), bold, italic, underline, strike, True, subscript, highlight)
+            elif match.group(6) is not None:
+                add_runs(paragraph, match.group(6), bold, italic, underline, strike, superscript, True, highlight)
+            elif match.group(7) is not None:
+                add_runs(paragraph, match.group(7), bold, italic, underline, strike, superscript, subscript, True)
+            else:
+                add_runs(paragraph, match.group(8), bold, True, underline, strike, superscript, subscript, highlight)
+            position = match.end()
+        if position < len(value):
+            style_run(paragraph.add_run(value[position:]))
+
+    def list_style(base, level):
+        if level <= 0:
+            return base
+        name = f"{base} {level + 1}"
+        return name if name in [style.name for style in doc.styles] else base
+
+    def add_list_paragraph(base, level, text):
+        style_name = list_style(base, level)
+        paragraph = doc.add_paragraph(style=style_name)
+        if level > 0 and style_name == base:
+            paragraph.paragraph_format.left_indent = Pt(18 * level)
+        add_runs(paragraph, text)
+        return paragraph
+
+    def add_quote_paragraph(text):
+        try:
+            paragraph = doc.add_paragraph(style="Quote")
+        except KeyError:
+            paragraph = doc.add_paragraph()
+        add_runs(paragraph, text)
+        return paragraph
+
+    def add_heading_runs(level, text):
+        style = "Title" if level == 0 else f"Heading {min(int(level), 3)}"
+        paragraph = doc.add_paragraph(style=style)
+        add_runs(paragraph, text)
+        return paragraph
+
     doc = Document()
     front = (state.get("methods") or {}).get("manuscript") or {}
     title = safe(front.get("title")).strip() or safe(state.get("name")).strip() or "Manuskrip"
@@ -772,11 +842,11 @@ def _word(state):
         heading_style.font.bold = True
         heading_style.font.color.rgb = RGBColor.from_string("171717")
         heading_style.paragraph_format.keep_with_next = True
-    doc.add_heading(title, 0)
+    add_heading_runs(0, title)
     for key in ("authors","affiliation"):
         for line in safe(front.get(key)).splitlines():
             if line.strip():
-                doc.add_paragraph(line.strip())
+                add_runs(doc.add_paragraph(), line.strip())
     keywords = safe(front.get("keywords")).strip()
     english = str(state.get("language") or "").strip().lower() in {"en","en-us","en-gb","english","inggris","bahasa inggris"}
     keyword_label = "Keywords" if english else "Kata kunci"
@@ -815,9 +885,11 @@ def _word(state):
             raise ValueError("Salah satu referensi tertaut sudah tidak tersedia dalam pustaka.")
         refs=[by_id[key] for key in dict.fromkeys(keys)]
         numbers=[track(paper) for paper in refs]
-        if citation_style in {"apa","harvard"}:
-            return "("+"; ".join(sorted(f"{short_author(paper)}, {_year(paper.get('year')) or 'n.d.'}"
-                                        for paper in refs))+")"
+        if citation_style in citations.AUTHOR_DATE:
+            def label(paper):
+                return author_date_labels.get(paper["id"],{}).get("year") or citations._year(paper.get("year")) or "n.d."
+            ordered=sorted(refs,key=lambda paper:(citations.short_author(paper).casefold(),label(paper).casefold(),paper["id"]))
+            return "("+"; ".join(f"{citations.short_author(paper)}, {label(paper)}" for paper in ordered)+")"
         return "["+", ".join(map(str,numbers))+"]"
     # Accepted proposals already carry a bibliography whose numbers refer to
     # cited papers in evidence order, independent of the library sort order.
@@ -854,6 +926,14 @@ def _word(state):
                 return "[@"+papers[int(key)-1]["id"]+"]"
             return match[0]
         draft=re.sub(r"\[([A-Za-z0-9_-]+)\]",link_legacy,draft)
+    linked_papers,linked_ids=[],set()
+    for match in re.finditer(r"\[@([A-Za-z0-9_-]+(?:;[A-Za-z0-9_-]+)*)\]",draft):
+        for key in match.group(1).split(";"):
+            if key in by_id and key not in linked_ids:
+                linked_ids.add(key)
+                linked_papers.append(by_id[key])
+    author_date_labels=(citations._labels(linked_papers,citation_style)
+                        if citation_style in citations.AUTHOR_DATE else {})
     draft=re.sub(r"\[@([A-Za-z0-9_-]+(?:;[A-Za-z0-9_-]+)*)\]",explicit,draft)
     lines = draft.strip().splitlines()
     if lines and lines[0].strip().lstrip("#").strip() in {title,safe(state.get("name")).strip()}:
@@ -872,18 +952,33 @@ def _word(state):
         "Keterbatasan", "Kesimpulan", "Daftar pustaka", "Abstract", "Introduction", "Search methods",
         "Findings", "Discussion", "Limitations", "Conclusion", "References"))
     abstract_started=False
+    align_map={"left":WD_ALIGN_PARAGRAPH.LEFT,"center":WD_ALIGN_PARAGRAPH.CENTER,
+               "right":WD_ALIGN_PARAGRAPH.RIGHT,"justify":WD_ALIGN_PARAGRAPH.JUSTIFY}
+    aligned_line=re.compile(r'^<(p|div)\b[^>]*\bstyle\s*=\s*["\']([^"\']*)["\'][^>]*>([\s\S]*?)</\1>$', re.I)
+    def indent_level(raw):
+        match=re.match(r"[ \t]*", raw)
+        spaces=sum(2 if ch=="\t" else 1 for ch in (match.group(0) if match else ""))
+        return min(2, spaces//2)
     def add_keywords():
         paragraph=doc.add_paragraph()
         paragraph.add_run(keyword_label+": ").bold=True
-        paragraph.add_run(keywords)
+        add_runs(paragraph, keywords)
     if keywords and not any(line.strip().lstrip("#").strip().casefold() in {"abstrak","abstract"} for line in lines):
         add_keywords()
         keywords=""
     position=0
     while position<len(lines):
-        line=lines[position].strip()
+        raw=lines[position]
+        line=raw.strip()
         position+=1
         if not line:
+            continue
+        aligned=aligned_line.fullmatch(line)
+        align_match=re.search(r"text-align\s*:\s*(left|center|right|justify)", aligned.group(2), re.I) if aligned else None
+        if aligned and align_match:
+            paragraph=doc.add_paragraph()
+            paragraph.alignment=align_map[align_match.group(1).lower()]
+            add_runs(paragraph, aligned.group(3))
             continue
         if line.startswith("|") and line.endswith("|") and position<len(lines):
             split=lambda row:[cell.strip() for cell in row.strip().strip("|").split("|")]
@@ -906,6 +1001,9 @@ def _word(state):
                     position+=1
                 continue
         heading = re.match(r"^(#{1,6})\s+(.+)$", line)
+        bullet = re.match(r"^[-*•]\s+(.+)$", line)
+        numbered = re.match(r"^\d+[.)]\s+(.+)$", line)
+        quote = re.match(r"^>\s?(.*)$", line)
         label=heading[2] if heading else line if line in headings else None
         if label and abstract_started and keywords:
             add_keywords()
@@ -913,11 +1011,17 @@ def _word(state):
         if label and label.casefold() in {"abstrak","abstract"}:
             abstract_started=True
         if heading:
-            doc.add_heading(heading[2], min(len(heading[1]), 3))
+            add_heading_runs(min(len(heading[1]), 3), heading[2])
         elif line in headings:
-            doc.add_heading(line, 1)
+            add_heading_runs(1, line)
+        elif quote:
+            add_quote_paragraph(quote.group(1))
+        elif bullet:
+            add_list_paragraph("List Bullet", indent_level(raw), bullet.group(1))
+        elif numbered:
+            add_list_paragraph("List Number", indent_level(raw), numbered.group(1))
         else:
-            doc.add_paragraph(line)
+            add_runs(doc.add_paragraph(), line)
     if keywords:
         add_keywords()
     if used:
@@ -925,8 +1029,10 @@ def _word(state):
         translated=((state.get("methods") or {}).get("translatedLabels") or {}).get("references")
         doc.add_heading(safe(translated) or ("Daftar pustaka" if indonesian(state) else "References"), 1)
         ordered=list(used.values())
-        if citation_style in {"apa","harvard"}:
-            ordered.sort(key=lambda paper:(short_author(paper).casefold(),_year(paper.get("year")) or "",paper.get("title","").casefold()))
+        if citation_style in citations.AUTHOR_DATE:
+            ordered.sort(key=lambda paper:(short_author(paper).casefold(),
+                (author_date_labels.get(paper["id"],{}).get("year") or _year(paper.get("year")) or "").casefold(),
+                safe(paper.get("title")).casefold(),paper["id"]))
         for index, paper in enumerate(ordered, 1):
             if citation_style in {"apa","vancouver","harvard","ieee"}:
                 paragraph=doc.add_paragraph()
@@ -945,6 +1051,8 @@ def _word(state):
                 people=[author_text(author) for author in authors]
                 title=safe(paper.get("title")).rstrip(".")
                 year=safe(paper.get("year")) or "n.d."
+                if citation_style in citations.AUTHOR_DATE:
+                    year=author_date_labels.get(paper["id"],{}).get("year") or year
                 journal=safe(paper.get("journal"))
                 volume,issue,pages=(safe(paper.get(field)) for field in ("volume","issue","pagination"))
                 doi=_doi(paper.get("doi"))

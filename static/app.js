@@ -20,6 +20,7 @@ icons.explore=icons.maps;icons.metrics=icons.matrix;icons.ask=icons.search;group
 icons.advice="M9 18h6m-5 3h4M9 15v-1a6 6 0 1 1 6 0v1";groups[0][1].splice(4,0,["advice","Litreva Advice"]);
 icons.chart=icons.maps;groups[1][1].push(["chart","Visualisasi data"]);
 icons.quality=icons.appraisal;groups[1][1].push(["quality","Mutu & pembaruan review"]);
+icons.fullpaper="M4 4h16v16H4z M8 9h8 M8 13h8 M8 17h5";groups[0][1].splice(groups[0][1].findIndex(x=>x[0]==="draft")+1,0,["fullpaper","Fullpaper"]);
 icons.prospero=icons.draft;groups[0][1].push(["prospero","Daftar PROSPERO"]);
 icons.studio=icons.chart;groups[0][1].push(["studio","AI Visual Studio"]);
 icons.about="M12 11v6 M12 7h.01 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0";
@@ -82,7 +83,14 @@ async function req(url,data){
 }
 async function json(url,data){return (await req(url,data)).json()}
 function payload(obj={}){return {id:p.id,rev:p.rev,...obj}}
-async function save(){const result=await json("/api/save",payload({project:p}));p.rev=result.rev;p.updated=result.updated;pending=false}
+let saveQueue=Promise.resolve();
+function save(){
+  const task=saveQueue.catch(()=>{}).then(async()=>{
+    const result=await json("/api/save",payload({project:p}));p.rev=result.rev;p.updated=result.updated;pending=false;
+  });
+  saveQueue=task;
+  return task;
+}
 function modal(title,html){$("#dialogtitle").textContent=ui(title);$("#dialogbody").innerHTML=html;if(!dialog.open)dialog.showModal()}
 function btn(label,action,kind="btn"){return '<button class="'+kind+'" data-a="'+action+'">'+esc(ui(label))+'</button>'}
 function input(label,id,value="",area=false){return '<label>'+esc(label)+(area?'<textarea id="'+id+'">'+esc(value)+'</textarea>':'<input id="'+id+'" value="'+esc(value)+'">')+'</label>'}
@@ -125,7 +133,7 @@ function navButton(key,label){
 const appDescriptions={
   overview:"Progres dan milestone",search:"Cari paper lintas basis data",explore:"Referensi, pengutip, dan karya serupa",
   ask:"Tanya PDF dan periksa kutipan",advice:"Konsultasi proyek sebagai pembimbing, rekan, atau editor",library:"Impor PDF, RIS, dan BibTeX",matrix:"Bandingkan temuan antarartikel",
-  synthesis:"Ringkas temuan dan audit klaim",draft:"Tulis dan ekspor naskah",prospero:"Siapkan dan salin isian registrasi review",
+  synthesis:"Ringkas temuan dan audit klaim",draft:"Tulis dan ekspor naskah",fullpaper:"Tulis artikel seperti Word atau Google Docs dengan pemeriksaan data",prospero:"Siapkan dan salin isian registrasi review",
   screening:"Catat seleksi dan alasan eksklusi",appraisal:"Nilai studi secara manual",
   maps:"Peta kata kunci dan sitasi",prisma:"Buat diagram alur seleksi",meta:"Hitung efek dan buat forest plot",
   aiappraisal:"Usulan penilaian per domain",metrics:"Sitasi, h-index, dan g-index",chart:"Buat grafik dari CSV atau TSV",
@@ -244,6 +252,7 @@ function renderAbout(){
 }
 function render(){
  updateModelChip();
+ if(view!=="fullpaper"&&typeof fpCleanupZen==="function")fpCleanupZen();
  progressObserver?.disconnect();
  closeProjectPicker();
  closeWorkspaceMenu();
@@ -253,7 +262,7 @@ function render(){
  $("#settings").setAttribute("aria-label",ui("Pengaturan Litreva"));
  $("#menu").setAttribute("aria-label",ui("Buka navigasi"));
  $("#nav").innerHTML=navButton("home","Home")+groups.map(([group,items])=>'<div class="navlabel">'+ui(group==="Proyek aktif"&&!p?"Riset proyek":group)+'</div>'+items
-   .filter(([key])=>key==="overview"||key==="prospero"||key==="advice"||key==="quality"||!p?.methods.tools||p.methods.tools.includes(key)).map(([key,label])=>navButton(key,label)).join("")).join("")
+   .filter(([key])=>key==="overview"||key==="prospero"||key==="advice"||key==="quality"||key==="fullpaper"||!p?.methods.tools||p.methods.tools.includes(key)).map(([key,label])=>navButton(key,label)).join("")).join("")
    +navButton("profile","Profil Peneliti")+navButton("about","About Litreva");
  if(view==="home"){renderHome()}
  else if(view==="about"){renderAbout()}
@@ -284,6 +293,7 @@ function render(){
  else if(view==="library"){renderProjectLibrary()}
  else if(view==="matrix"){renderEvidenceMatrix()}
  else if(view==="draft"){renderManuscript();renderSubmissionPanel()}
+ else if(view==="fullpaper"){renderFullpaper()}
  else if(view==="studio"){renderVisualStudio()}
  else if(view==="screening" && teamState.enabled){root.innerHTML=heading("Seleksi studi","Keputusan disimpan dengan identitas akun masing-masing.")+'<section id="screening-workspace" class="panel stack"></section>';teamUI.screen(p.id,evidencePapers(),$("#screening-workspace"),p);} else if(view==="synthesis"){root.innerHTML=heading("Sintesis dan klaim","Bandingkan bukti dan tinjau kesimpulan manuskrip.",btn("Ekspor laporan bukti","export-research-report"));const section=document.createElement("section");root.append(section);window.renderAnalysis({p,root:section,save,esc,notify,verify:button=>run(async()=>{await save();p=await json("/api/claims/verify",payload({consent:true}));render();notify("Pemeriksaan klaim tersimpan.")},button)});} else {root.innerHTML="";window.renderMethods(view,{p,root,save,esc,notify})}
  if(view==="screening"&&(!teamState.enabled||p.access_role==="owner"))root.insertAdjacentHTML("afterbegin",'<div class="actions withgap">'

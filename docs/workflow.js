@@ -103,6 +103,20 @@ function manualPdfForm(paper){
   };
 }
 async function openLibraryPdf(paper){
+  if(paper&&paper.role!=="example"&&(!teamState.enabled||p.access_role==="owner")
+     &&!["read","reading"].includes(paper.reading_status||"unread")){
+    const previous=paper.reading_status;
+    paper.reading_status="reading";
+    try{await save();}
+    catch(error){
+      if(previous===undefined)delete paper.reading_status;else paper.reading_status=previous;
+      throw error;
+    }
+    if(view==="library"&&typeof libPaintList==="function"){
+      libPaintList();
+      if(typeof libPaintInspector==="function")libPaintInspector();
+    }
+  }
   const ask=paper.role!=="example"&&!paper.excluded&&!p.official_exclusions?.includes(paper.id)
     &&!Object.hasOwn(p.methods.duplicateRecords||{},paper.id);
   modal("Pembaca PDF",'<div class="stack"><strong>'+esc(paper.title)+'</strong><div class="actions">'+pdfLink(paper)

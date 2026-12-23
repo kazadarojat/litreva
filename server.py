@@ -32,6 +32,7 @@ import semantic
 import visual_evidence
 import orcid_login
 import library_connectors
+import citations
 import manuscript
 import pipeline
 import plagcheck
@@ -39,6 +40,7 @@ import library
 import detector
 import discovery
 import generation
+import fullpaper
 import project_transfer
 import research_exports
 import researcher_profile
@@ -793,6 +795,57 @@ class Handler(BaseHTTPRequestHandler):
                 records=[{key:str(paper.get(key) or "") for key in allowed}
                          for paper in papers if isinstance(paper,dict) and paper.get("title")]
                 return self.send(200,library._references(fmt,records),"text/plain; charset=utf-8")
+            if action == "/api/library/cite":
+                TEAM.require(user,a["id"],"read")
+                ids=a.get("paper_ids")
+                if (not isinstance(ids,list) or not ids or len(ids)>300
+                        or any(not isinstance(ident,str) or not ident for ident in ids)):
+                    raise ValueError("Pilih 1–300 referensi untuk disitasi.")
+                ids=list(dict.fromkeys(ids))
+                style=a.get("style","apa")
+                mode=a.get("mode","citation")
+                if style not in citations.STYLES:
+                    raise ValueError("Pilih gaya sitasi yang valid.")
+                if mode not in ("citation","bibliography","bibtex","ris","csl"):
+                    raise ValueError("Format sitasi tidak valid.")
+                with db() as c:
+                    row=c.execute("SELECT content FROM projects WHERE id=? AND id NOT IN (SELECT project FROM trashed_projects)",
+                                  (a["id"],)).fetchone()
+                if not row:
+                    return self.send(404,{"error":"Proyek tidak ditemukan."})
+                project=json.loads(row[0])
+                by_id={paper["id"]:paper for paper in project.get("papers") or []}
+                missing=[ident for ident in ids if ident not in by_id]
+                if missing:
+                    raise ValueError("Referensi tidak ditemukan di pustaka proyek: "+", ".join(missing[:3]))
+                papers=[by_id[ident] for ident in ids]
+                if mode in ("bibtex","ris"):
+                    normalized=[]
+                    for paper in papers:
+                        item=dict(paper)
+                        keywords=item.get("keywords")
+                        item["keywords"]=([str(word) for word in keywords] if isinstance(keywords,list)
+                                          else [word.strip() for word in str(keywords or "").split(",") if word.strip()])
+                        normalized.append(item)
+                    text=library._references(mode,normalized).decode("utf-8")
+                    return self.send(200,{"mode":mode,"style":style,"text":text,"count":len(papers),"entries":[]})
+                if mode=="csl":
+                    text=library.csl_json(papers).decode("utf-8")
+                    return self.send(200,{"mode":mode,"style":style,"text":text,"count":len(papers),"entries":[]})
+                requested=a.get("ordered_ids")
+                if requested is not None and (not isinstance(requested,list) or len(requested)>300
+                        or any(not isinstance(ident,str) or not ident for ident in requested)):
+                    raise ValueError("Urutan referensi tidak valid.")
+                order=[ident for ident in (requested or []) if ident in by_id and ident in ids]
+                order=list(dict.fromkeys(order+ids))
+                numbers={ident:index for index,ident in enumerate(order,1)}
+                if mode=="citation":
+                    text=citations.in_text(papers,style,numbers)
+                    entries=[]
+                else:
+                    entries=citations.bibliography_entries(papers,style,numbers)
+                    text="\n".join(entry["text"] for entry in entries)
+                return self.send(200,{"mode":mode,"style":style,"text":text,"count":len(papers),"entries":entries})
             if action == "/api/explore":
                 keys=SEARCH_KEYS.get(user["id"] if user else None,{})
                 return self.send(200,discovery.explore(a.get("doi"),a.get("alex_id"),a["relation"],a.get("page",0),
@@ -982,6 +1035,12 @@ class Handler(BaseHTTPRequestHandler):
                 view=manuscript.without(p,official)
                 return self.send(200,{"metrics":review_metrics.summary(view),"agreement":manuscript.agreement(view),
                                       "labels":review_metrics.KAPPA_LABELS,"living":living.summary(view)})
+            if action == "/api/fullpaper/check":
+                draft=a.get("draft")
+                if draft is not None and not isinstance(draft,str):
+                    raise ValueError("Naskah tidak valid.")
+                view=manuscript.without(p,official)
+                return self.send(200,fullpaper.analyze(view,draft))
             if action in {"/api/no-ref/suggest","/api/no-ref/revise"}:
                 decisions=TEAM.decisions(p["id"],user) if TEAM.status(user)["enabled"] else None
                 methods=p["methods"]
