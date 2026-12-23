@@ -1,6 +1,7 @@
 """Deterministic manuscript material: study tables, reviewer agreement, readiness checks
 and the submission package. Nothing here calls an AI provider or invents content."""
 import csv
+import hashlib
 import io
 import json
 import re
@@ -8,7 +9,9 @@ import zipfile
 from datetime import datetime, timezone
 
 import generation
+import integrity
 import intelligence
+import review_metrics
 
 DECISION_STAGES = ("abstract", "full")
 GRADE_DOMAINS = (("risk", "Risiko bias", "Risk of bias"), ("inconsistency", "Inkonsistensi", "Inconsistency"),
@@ -120,7 +123,7 @@ def certainty(project):
 
 
 def agreement(project):
-    """Cohen's kappa between reviewers A and B for each screening stage."""
+    """Cohen's kappa with CI, PABAK and interpretation for each screening stage."""
     screen = (project.get("methods") or {}).get("screen") or {}
     result = {}
     for stage in DECISION_STAGES:
@@ -136,12 +139,13 @@ def agreement(project):
                 pairs.append((first, second))
         if not pairs:
             continue
-        total = len(pairs)
-        observed = sum(a == b for a, b in pairs) / total
-        labels = {x for pair in pairs for x in pair}
-        expected = sum((sum(a == x for a, _ in pairs) / total) * (sum(b == x for _, b in pairs) / total) for x in labels)
-        kappa = None if expected >= 1 else (observed - expected) / (1 - expected)
-        result[stage] = {"records": total, "agreement": observed, "kappa": kappa}
+        stats = review_metrics.cohen_kappa(pairs, ["include", "exclude", "unavailable"])
+        result[stage] = {
+            "records": stats["n"], "agreement": stats["agreement"], "kappa": stats["kappa"],
+            "expected": stats["expected"], "se": stats["se"], "ci_low": stats["ci_low"],
+            "ci_high": stats["ci_high"], "pabak": stats["pabak"],
+            "interpretation": stats["interpretation"], "table": stats["table"],
+        }
     return result
 
 
@@ -218,6 +222,51 @@ def readiness(project):
         add("warn", "Klaim", f"{verdicts.count(None)} kalimat bersitasi belum diperiksa dukungannya.")
 
     studies = included_papers(project)
+    integrity_state = integrity.summary(project)
+    evidence_papers = [paper for paper in project.get("papers") or [] if paper.get("role") != "example"]
+    study_ids = {paper["id"] for paper in studies}
+    cited_ids = {claim.get("paper_id") for claim in project.get("claims") or []
+                 if claim.get("text") and claim["text"] in draft and claim.get("paper_id")}
+    serious_all, serious_relevant, notices_relevant = [], [], []
+    for paper in evidence_papers:
+        flags = integrity.flags_for(project, paper)
+        if not flags:
+            continue
+        kinds = sorted({flag.get("kind") for flag in flags if flag.get("kind") in integrity.KINDS})
+        if not kinds:
+            continue
+        relevant = not study_ids or paper["id"] in study_ids or paper["id"] in cited_ids
+        if set(kinds) & set(integrity.SERIOUS_KINDS):
+            serious_all.append((paper, kinds))
+            if relevant:
+                serious_relevant.append((paper, kinds))
+        elif relevant:
+            notices_relevant.append((paper, kinds))
+    if serious_relevant:
+        names = "; ".join(f"{label(paper)} [{'/'.join(kinds)}]" for paper, kinds in serious_relevant[:5])
+        add("block", "Integritas referensi",
+            f"{len(serious_relevant)} referensi yang disertakan atau disitasi ditandai retraksi/penarikan/expression of concern: "
+            + names + ("." if len(serious_relevant) <= 5 else f"; dan {len(serious_relevant) - 5} lainnya."))
+    elif serious_all:
+        add("warn", "Integritas referensi",
+            f"{len(serious_all)} referensi di pustaka ditandai retraksi/penarikan/expression of concern; pastikan tidak dipakai sebagai bukti.")
+    if notices_relevant:
+        names = "; ".join(f"{label(paper)} [{'/'.join(kinds)}]" for paper, kinds in notices_relevant[:5])
+        add("warn", "Integritas referensi",
+            f"{len(notices_relevant)} referensi yang dipakai memiliki koreksi atau keberatan: " + names + ".")
+    if integrity_state["with_doi"] and integrity_state["unchecked"]:
+        add("warn", "Integritas referensi",
+            f"{integrity_state['unchecked']} referensi berDOI belum diperiksa status retraksinya. Jalankan pemeriksaan integritas.")
+    if kind in ("systematic", "scoping", "meta"):
+        overlap = methods.get("overlapCheck")
+        if not isinstance(overlap, dict):
+            add("warn", "Kebaruan", "Pemeriksaan tumpang tindih dengan review yang sudah terbit belum dijalankan.")
+        elif (overlap.get("counts") or {}).get("high"):
+            top = next((row for row in overlap.get("results") or [] if row.get("level") == "high"), None)
+            if top:
+                add("warn", "Kebaruan",
+                    f"Kemiripan topik tinggi dengan review terbit: {top.get('title')} ({top.get('year') or 'n.d.'}). "
+                    "Nyatakan perbedaan review Anda.")
     if kind in ("systematic", "scoping", "meta"):
         if not studies:
             add("block", "Sintesis", "Tidak ada studi yang disertakan. Hanya laporan seleksi tersedia, bukan sintesis atau meta-analisis.")
@@ -302,9 +351,48 @@ def peer_review(project):
             "model": intelligence.provider_info()["model"], "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
-def prior_reviews(project, search):
-    """Published reviews on the same question, so the authors can state what is new."""
-    topic = " ".join(str(project.get("question") or project.get("name") or "").split()).rstrip("?.")[:300]
+def _review_topic(project):
+    return " ".join(str(project.get("question") or project.get("name") or "").split()).rstrip("?.")[:300]
+
+
+REVIEW_TITLE = re.compile(r"systematic|meta-?analysis|scoping review|umbrella review|tinjauan sistematis", re.I)
+STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "into", "among", "between", "effect", "effects",
+    "impact", "impacts", "study", "studies", "review", "reviews", "systematic", "literature", "analysis",
+    "does", "what", "which", "how", "are", "was", "were", "has", "have", "its", "their", "can", "could",
+    "yang", "dan", "pada", "untuk", "dengan", "dari", "dalam", "terhadap", "adalah", "atau", "sebagai",
+    "apakah", "bagaimana", "serta", "oleh", "ini", "itu", "studi", "penelitian", "review", "sistematis",
+    "tinjauan", "literatur", "analisis", "pengaruh", "efek", "hubungan", "antara", "pada",
+}
+
+
+def _tokens(text):
+    words = re.findall(r"[^\W\d_]+", str(text or "").casefold())
+    return {word for word in words if len(word) > 2 and word not in STOPWORDS}
+
+
+def overlap_similarity(topic, title):
+    """Deterministic topical overlap between the review question and a candidate title."""
+    topic_tokens, title_tokens = _tokens(topic), _tokens(title)
+    if not topic_tokens or not title_tokens:
+        return {"score": 0.0, "shared": [], "coverage": 0.0, "jaccard": 0.0}
+    shared = sorted(topic_tokens & title_tokens)
+    coverage = len(shared) / len(topic_tokens)
+    jaccard = len(shared) / len(topic_tokens | title_tokens)
+    score = round(0.65 * coverage + 0.35 * jaccard, 3)
+    return {"score": score, "shared": shared, "coverage": round(coverage, 3), "jaccard": round(jaccard, 3)}
+
+
+def _review_level(similarity):
+    if similarity["score"] >= 0.55 and len(similarity["shared"]) >= 2:
+        return "high"
+    if similarity["shared"] and similarity["score"] >= 0.3:
+        return "moderate"
+    return "low"
+
+
+def _review_candidates(project, search):
+    topic = _review_topic(project)
     if not topic:
         raise ValueError("Isi pertanyaan penelitian terlebih dahulu.")
     found, errors = {}, []
@@ -312,19 +400,67 @@ def prior_reviews(project, search):
     for source in ("Europe PMC", "OpenAlex", "Crossref"):
         try:
             response = search(query, [source])
+            if not isinstance(response, dict):
+                raise ValueError("respons kosong")
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
             errors.append(f"{source}: {str(error)[:200]}")
             continue
         errors += [f"{name}: {message}"[:200] for name, message in (response.get("errors") or {}).items()]
         for paper in response.get("items") or []:
+            if not isinstance(paper, dict):
+                continue
             title = str(paper.get("title") or "")
-            if re.search(r"systematic|meta-?analysis|scoping review|umbrella review|tinjauan sistematis", title, re.I):
-                key = "".join(ch for ch in title.casefold() if ch.isalnum())
-                found.setdefault(key, {"title": title[:400], "year": paper.get("year", ""), "doi": paper.get("doi", ""),
-                                       "authors": str(paper.get("authors") or "")[:200], "source": source})
-    rows = sorted(found.values(), key=lambda row: str(row["year"]), reverse=True)[:20]
-    return {"query": query, "results": rows, "errors": errors[:6],
+            if not REVIEW_TITLE.search(title):
+                continue
+            key = "".join(ch for ch in title.casefold() if ch.isalnum())
+            found.setdefault(key, {"title": title[:400], "year": paper.get("year", ""),
+                                   "doi": paper.get("doi", ""), "authors": str(paper.get("authors") or "")[:200],
+                                   "source": source})
+    return {"query": query, "topic": topic, "results": list(found.values()), "errors": errors[:8],
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+
+def prior_reviews(project, search):
+    """Published reviews on the same question, so the authors can state what is new."""
+    candidates = _review_candidates(project, search)
+    rows = sorted(candidates["results"], key=lambda row: str(row["year"]), reverse=True)[:20]
+    return {"query": candidates["query"], "results": rows, "errors": candidates["errors"][:6],
+            "at": candidates["at"]}
+
+
+def overlap_check(project, search):
+    """Compare the project topic with published reviews and classify overlap risk."""
+    candidates = _review_candidates(project, search)
+    rows = []
+    for row in candidates["results"]:
+        similarity = overlap_similarity(candidates["topic"], row["title"])
+        rows.append({**row, "similarity": similarity["score"], "shared": similarity["shared"],
+                     "level": _review_level(similarity)})
+    rows.sort(key=lambda row: (-row["similarity"], -int(re.sub(r"\D", "", str(row.get("year") or "")) or 0),
+                               row["title"].casefold()))
+    counts = {level: sum(1 for row in rows if row["level"] == level) for level in ("high", "moderate", "low")}
+    highest = "high" if counts["high"] else "moderate" if counts["moderate"] else "low" if rows else "none"
+    en = english(project)
+    if highest == "high":
+        message = ("A closely related published review was found. Confirm and state clearly what your review adds "
+                   "before registering the protocol." if en else
+                   "Ditemukan review terbit dengan kemiripan topik tinggi. Pastikan dan nyatakan perbedaan review Anda sebelum mendaftarkan protokol.")
+    elif highest == "moderate":
+        message = ("Related reviews exist. Compare their scope, population and outcomes with your protocol." if en else
+                   "Ada review terkait. Bandingkan cakupan, populasi, dan luarannya dengan protokol Anda.")
+    elif highest == "low":
+        message = ("No strongly overlapping review title was found, but check PROSPERO and Cochrane manually." if en else
+                   "Tidak ada judul review dengan kemiripan tinggi, tetapi periksa PROSPERO dan Cochrane secara manual.")
+    else:
+        message = ("No matching review title was retrieved. Missing results do not prove the topic is novel." if en else
+                   "Tidak ada judul review yang cocok. Hasil yang kosong bukan bukti topik benar-benar baru.")
+    return {"query": candidates["query"], "topic": candidates["topic"], "results": rows[:20],
+            "candidates": len(candidates["results"]), "counts": counts, "highest": highest, "message": message,
+            "registry_links": [
+                {"name": "PROSPERO", "url": "https://www.crd.york.ac.uk/prospero/"},
+                {"name": "Cochrane Library", "url": "https://www.cochranelibrary.com/"},
+            ],
+            "errors": candidates["errors"], "at": candidates["at"]}
 
 
 PRISMA_ITEMS = (
@@ -437,6 +573,257 @@ def package(project):
     files["READINESS.txt"] = ("\n".join(f"[{row['level'].upper()}] {row['area']}: {row['message']}"
                                         for row in readiness(project))
                               + "\n\nThese files are drafts. Check every item before submission.\n").encode("utf-8")
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return stream.getvalue()
+
+
+def _json_bytes(value):
+    return (json.dumps(value, ensure_ascii=False, indent=2, default=str) + "\n").encode("utf-8")
+
+
+def _audit_vote(value):
+    if isinstance(value, dict):
+        return (str(value.get("vote") or value.get("verdict") or "")[:40],
+                str(value.get("reason") or "")[:1000])
+    return str(value)[:40] if value not in (None, "") else "", ""
+
+
+def _audit_screening_rows(project, papers):
+    methods = project.get("methods") or {}
+    rows = []
+    for key, record in (methods.get("screen") or {}).items():
+        try:
+            parsed = json.loads(key)
+            paper_id, stage = parsed[0], parsed[1]
+        except (ValueError, TypeError, IndexError):
+            continue
+        record = record if isinstance(record, dict) else {}
+        paper = papers.get(paper_id) or {}
+        votes = record.get("votes") or {}
+        first, second = _audit_vote(votes.get("A")), _audit_vote(votes.get("B"))
+        resolution = _audit_vote(record.get("resolution"))
+        final, automated = generation.screening_vote(methods, paper, stage) if paper.get("id") else (None, False)
+        rows.append(["Manual", str(paper_id), str(stage), str(paper.get("title") or ""), str(paper.get("doi") or ""),
+                     first[0], first[1], second[0], second[1], resolution[0], resolution[1],
+                     str(final or ""), "Yes" if automated else "No"])
+    for stage in DECISION_STAGES:
+        run = ((methods.get("agentic") or {}).get("screening") or {}).get(stage) or {}
+        for row in run.get("results") or []:
+            if not isinstance(row, dict):
+                continue
+            paper = papers.get(row.get("paper_id"))
+            if not paper:
+                continue
+            items = [item for item in row.get("items") or [] if isinstance(item, dict)]
+            failed = [f"{item.get('criterion', '')}: {item.get('reason', '')}" for item in items
+                      if item.get("verdict") == "fails"]
+            if failed:
+                decision, reason = "exclude", "; ".join(failed)[:1000]
+            elif items and all(item.get("verdict") == "meets" for item in items):
+                decision, reason = "include", ""
+            else:
+                decision = "pending"
+                reason = "; ".join(f"{item.get('criterion', '')}: {item.get('reason', '')}" for item in items
+                                   if item.get("verdict") != "meets")[:1000]
+            final, automated = generation.screening_vote(methods, paper, stage)
+            rows.append(["Agentic", str(paper["id"]), str(stage), str(paper.get("title") or ""),
+                         str(paper.get("doi") or ""), decision, reason, "", "", "", "", str(final or ""),
+                         "Yes" if automated else "No"])
+    return rows
+
+
+def _audit_appraisal_rows(project, papers):
+    methods = project.get("methods") or {}
+    rows = []
+    framework_default = methods.get("framework") or ""
+    for source, entries in (("Manual", methods.get("appraisals") or []), ("AI", methods.get("aiAppraisal") or [])):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            paper = papers.get(entry.get("paper_id"))
+            framework = entry.get("framework") or framework_default
+            items = entry.get("items") if isinstance(entry.get("items"), list) and entry.get("items") else (
+                [entry] if entry.get("domain") else [])
+            if not items:
+                rows.append([source, str(entry.get("paper_id") or ""), label(paper) if paper else "", str(framework),
+                             "", "", str(entry.get("summary") or entry.get("reason") or "")[:1000],
+                             str(entry.get("at") or entry.get("date") or "")])
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                rows.append([source, str(entry.get("paper_id") or ""), label(paper) if paper else "", str(framework),
+                             str(item.get("domain") or item.get("criterion") or ""),
+                             str(item.get("verdict") or item.get("decision") or item.get("judgement") or ""),
+                             str(item.get("reason") or item.get("rationale") or item.get("note") or item.get("quote") or "")[:1000],
+                             str(item.get("at") or entry.get("at") or entry.get("date") or "")])
+    return rows
+
+
+def audit_package(project, now=None):
+    """A reproducible audit bundle with protocol, searches, decisions, data and checksums."""
+    import library
+
+    methods = project.get("methods") or {}
+    stamp = str(now) if now is not None else datetime.now(timezone.utc).isoformat(timespec="seconds")
+    papers_list = [paper for paper in project.get("papers") or [] if paper.get("role") != "example"]
+    papers = {paper["id"]: paper for paper in papers_list}
+    included = included_papers(project)
+    included_ids = {paper["id"] for paper in included}
+    duplicates = methods.get("duplicateRecords") or {}
+    excluded_ids = intelligence.excluded_ids(project)
+    files = {}
+
+    protocols = methods.get("protocols") or []
+    protocol_history = methods.get("protocolHistory") or []
+    active_protocol = protocols[-1] if protocols and isinstance(protocols[-1], dict) else {}
+    protocol_text = str(active_protocol.get("text") or "").strip()
+    protocol_md = "# Protocol\n\n" + (protocol_text or "[No protocol text recorded]") + "\n"
+    if protocol_history:
+        protocol_md += "\n## Protocol history\n\n" + "\n".join(
+            f"- {row.get('at', '')} · v{row.get('v', '')} · {row.get('event', '')}: {row.get('note', '')}"
+            for row in protocol_history if isinstance(row, dict)) + "\n"
+    files["protocol.md"] = protocol_md.encode("utf-8")
+    files["protocol.json"] = _json_bytes({
+        "active_version": active_protocol.get("v"),
+        "protocols": protocols, "protocol_history": protocol_history,
+        "protocol_revision": methods.get("protocolRevision"), "registration": methods.get("registration"),
+        "prospero": methods.get("prospero"), "framework": methods.get("framework"),
+        "generation": methods.get("generation"), "publication_years": methods.get("publicationYears"),
+        "overlap_check": methods.get("overlapCheck"), "prior_reviews": methods.get("priorReviews"),
+    })
+
+    searches = [row for row in methods.get("searches") or [] if isinstance(row, dict)]
+    files["search-strategy.csv"] = _csv(
+        ["Database", "Date", "Year from", "Year to", "Query input", "Query as executed", "Offset",
+         "Retrieved", "Total reported", "Error", "Living update"],
+        [[row.get("source", ""), row.get("date", ""), row.get("year_from", ""), row.get("year_to", ""),
+          row.get("query", ""), row.get("executed") or row.get("query", ""), row.get("offset", ""),
+          row.get("count", ""), row.get("total", ""), row.get("error", ""), row.get("living_update", "")]
+         for row in searches])
+    files["searches.json"] = _json_bytes({
+        "log": searches, "saved": methods.get("savedSearches") or [],
+        "discovery_session": methods.get("discoverySession") or {},
+        "imported": methods.get("importedSearches") or [],
+        "living_reviews": methods.get("livingReviews") or [],
+    })
+
+    files["duplicates.csv"] = _csv(
+        ["Paper ID", "Title", "DOI", "Year", "Authors", "Decision"],
+        [[ident, (papers.get(ident) or {}).get("title", ""), (papers.get(ident) or {}).get("doi", ""),
+          (papers.get(ident) or {}).get("year", ""), (papers.get(ident) or {}).get("authors", ""),
+          "Marked as duplicate and removed from the screened corpus" if ident in papers
+          else "Duplicate ID no longer present in the library"]
+         for ident in duplicates])
+
+    screening_rows = _audit_screening_rows(project, papers)
+    files["screening.csv"] = _csv(
+        ["Source", "Paper ID", "Stage", "Title", "DOI", "Reviewer A vote", "Reviewer A reason",
+         "Reviewer B vote", "Reviewer B reason", "Resolution vote", "Resolution reason", "Final vote", "Automated"],
+        screening_rows)
+    files["screening.json"] = _json_bytes({
+        "screen": methods.get("screen") or {},
+        "agentic_screening": (methods.get("agentic") or {}).get("screening") or {},
+        "screening_ai": methods.get("screeningAi") or {},
+        "unavailable": (methods.get("agentic") or {}).get("unavailable") or {},
+        "manual_upload": (methods.get("agentic") or {}).get("manualUpload") or {},
+        "duplicate_records": duplicates, "publication_years": methods.get("publicationYears") or {},
+        "rows": [dict(zip(["source", "paper_id", "stage", "title", "doi", "a_vote", "a_reason", "b_vote",
+                           "b_reason", "resolution_vote", "resolution_reason", "final_vote", "automated"], row))
+                 for row in screening_rows],
+    })
+
+    extraction_cells = [cell for cell in project.get("cells") or [] if isinstance(cell, dict)]
+    files["extraction.csv"] = _csv(
+        ["Study", "Paper ID", "Field", "Value", "Page", "Quote", "Status", "Manual"],
+        [[label(papers[cell["paper_id"]]) if cell.get("paper_id") in papers else "",
+          cell.get("paper_id", ""), cell.get("column", ""), cell.get("value", ""),
+          cell.get("page") if cell.get("page") is not None else "abstract", cell.get("quote", ""),
+          cell.get("status", ""), "Yes" if cell.get("manual") else "No"]
+         for cell in extraction_cells if cell.get("paper_id") in papers])
+    files["extraction.json"] = _json_bytes({
+        "columns": project.get("columns") or [], "matrix_columns": methods.get("matrixColumns") or {},
+        "matrix_run": methods.get("matrixRun") or {}, "cells": extraction_cells,
+    })
+
+    appraisal_rows = _audit_appraisal_rows(project, papers)
+    files["appraisals.csv"] = _csv(
+        ["Source", "Paper ID", "Study", "Framework", "Domain", "Verdict", "Reason", "At"], appraisal_rows)
+    files["appraisals.json"] = _json_bytes({
+        "framework": methods.get("framework") or "",
+        "manual": methods.get("appraisals") or [], "ai": methods.get("aiAppraisal") or [],
+        "ai_run": methods.get("aiAppraisalRun") or {},
+    })
+
+    certainty_level, certainty_label = certainty(project)
+    files["analysis.json"] = _json_bytes({
+        "meta": methods.get("meta") or {}, "grade": methods.get("grade") or {},
+        "certainty": {"level": certainty_level, "label": certainty_label},
+        "analysis": methods.get("analysis") or {}, "claims": project.get("claims") or [],
+        "manuscript_figures": methods.get("manuscriptFigures") or {},
+    })
+
+    metrics = review_metrics.summary(project)
+    files["prisma.json"] = _json_bytes({
+        "records": metrics["records"], "yield": metrics["yield"],
+        "exclusion_reasons": metrics["exclusion_reasons"], "retrieval": metrics["retrieval"],
+        "searches": metrics["searches"],
+    })
+    files["metrics.json"] = _json_bytes(metrics)
+    files["agreement.json"] = _json_bytes({
+        "stage_agreement": agreement(project), "screening_kappa": review_metrics.screening_kappa(project),
+        "interpretation_labels": review_metrics.KAPPA_LABELS,
+    })
+    files["integrity.json"] = _json_bytes({
+        "summary": metrics["integrity"], "storage": methods.get("integrity") or {},
+    })
+
+    record_rows = []
+    for paper in papers_list:
+        status = ("Duplicate" if paper["id"] in duplicates else "Included" if paper["id"] in included_ids
+                  else "Excluded" if paper.get("excluded") or paper["id"] in excluded_ids else "Library")
+        record_rows.append([paper["id"], paper.get("title", ""), paper.get("authors", ""), paper.get("year", ""),
+                            paper.get("journal", ""), paper.get("doi", ""), paper.get("role", "evidence"),
+                            ", ".join(str(origin) for origin in paper.get("origins") or []), status])
+    files["records.csv"] = _csv(
+        ["Paper ID", "Title", "Authors", "Year", "Journal", "DOI", "Role", "Origins", "Status"], record_rows)
+    stored_keys = ("id", "title", "authors", "year", "journal", "doi", "url", "article_url", "pdf_url",
+                   "abstract", "keywords", "origins", "role", "citation_count", "integrity_flags",
+                   "is_retracted", "living_update", "excluded")
+    files["records.json"] = _json_bytes([
+        {key: paper[key] for key in stored_keys if key in paper} for paper in papers_list])
+    if papers_list:
+        files["records.ris"] = library.export("ris", {**project, "papers": papers_list})[0]
+    if included:
+        files["included-studies.ris"] = library.export("ris", {**project, "papers": included})[0]
+
+    readme = [
+        "Litreva reproducible audit bundle",
+        f"Generated: {stamp}",
+        f"Project: {project.get('name', '')}",
+        f"Library records: {len(papers_list)}; included studies: {len(included)}; searches: {len(searches)}",
+        "",
+        "Files in this bundle:",
+        *[f"- {name} ({len(data)} bytes)" for name, data in sorted(files.items())],
+        "- manifest.json (SHA-256 hashes and sizes for every other file, including this README)",
+        "",
+        "manifest.json stores the SHA-256 hash and byte size for every other file. Verify hashes before archiving.",
+        "This bundle reflects the stored project state and recorded decisions; it is not proof that screening or",
+        "appraisal was performed independently. Integrity checks only report sources actually consulted; unchecked",
+        "references remain unchecked.",
+    ]
+    files["README.txt"] = ("\n".join(readme) + "\n").encode("utf-8")
+    hashed = {name: data for name, data in files.items()}
+    manifest = {
+        "format": "litreva-audit", "version": 1, "generated_at": stamp,
+        "project": {"id": project.get("id", ""), "name": project.get("name", ""),
+                    "question": project.get("question", ""), "rev": project.get("rev")},
+        "files": [{"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                  for name, data in sorted(hashed.items())],
+    }
+    files["manifest.json"] = _json_bytes(manifest)
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, data in files.items():

@@ -212,38 +212,70 @@ function renderProjectLibrary() {
   root.innerHTML=heading("Pustaka","Referensi dan contoh penulisan untuk proyek ini.",btn("Impor referensi","import","primary"))
     +'<div class="panel stack"><div class="actions">'+btn("Koleksi","collections")+btn("Periksa duplikat","duplicates")
     +(writable?btn("Impor Zotero atau Mendeley","library-connector"):"")
+    +(writable?'<button type="button" class="btn" id="lib-integrity-run">Periksa integritas</button>':"")
     +btn("Ekspor RIS","export:ris")+btn("Ekspor BibTeX","export:bibtex")+btn("Ekspor CSL-JSON","export:csl")+'</div>'
     +'<div class="grid"><label>Cari di pustaka<input id="filter" aria-label="Saring pustaka" placeholder="Judul, penulis, DOI, atau tag"></label>'
     +'<label>Koleksi<select id="libcollection"><option value="">Semua koleksi</option>'
     +Object.keys(p.methods.collections||{}).map(k=>'<option>'+esc(k)+'</option>').join("")+'</select></label>'
     +'<label>Cakupan pencarian<select id="libscope"><option value="">Metadata dan tag</option><option value="notes">Metadata, abstrak, dan catatan</option><option value="full">Sertakan teks PDF</option></select></label>'
     +'<label>Filter tersimpan<select id="libsaved"><option value="">Pilih filter</option>'
-    +saved.map((item,i)=>'<option value="'+i+'">'+esc(item.name)+'</option>').join("")+'</select></label></div>'
+    +saved.map((item,i)=>'<option value="'+i+'">'+esc(item.name)+'</option>').join("")+'</select></label>'
+    +'<label>Integritas<select id="libintegrity"><option value="">Semua status</option><option value="flagged">Ditandai</option><option value="serious">Retraksi / penarikan / EoC</option><option value="unchecked">Belum diperiksa</option><option value="clear">Aman</option><option value="error">Gagal diperiksa</option></select></label>'
+    +'<label class="checkline"><input type="checkbox" id="libmanual"> Hanya perlu unggah PDF manual (<span id="libmanualcount">0</span>)</label></div>'
     +(writable?'<form id="save-library-filter" class="actions"><label>Nama filter<input name="name" maxlength="80" required></label><button class="btn">Simpan filter</button><button class="btn" type="button" id="remove-library-filter" disabled>Hapus filter tersimpan</button></form>':"")
     +'<p role="status" id="library-results"></p><div id="papers"></div></div>';
-  const query=$("#filter"),collection=$("#libcollection"),stored=$("#libsaved"),scope=$("#libscope");
+  const query=$("#filter"),collection=$("#libcollection"),stored=$("#libsaved"),scope=$("#libscope"),manual=$("#libmanual"),integrityFilter=$("#libintegrity");
+  const integrityStatus=paper=>typeof paperIntegrityStatus==="function"?paperIntegrityStatus(paper):"unchecked";
+  const integrityFlagsOf=paper=>typeof paperIntegrityFlags==="function"?paperIntegrityFlags(paper):[];
   function draw(){
     const term=query.value.trim().toLowerCase();
+    const manualCount=p.papers.filter(paper=>typeof manualPdfRecord==="function"&&manualPdfRecord(paper)).length;
+    $("#libmanualcount").textContent=String(manualCount);
+    const flaggedCount=p.papers.filter(paper=>paper.role!=="example"&&integrityFlagsOf(paper).length).length;
     const rows=p.papers.filter(paper=>{
+      if(manual.checked&&!(typeof manualPdfRecord==="function"&&manualPdfRecord(paper)))return false;
       if(collection.value&&!p.methods.collections?.[collection.value]?.includes(paper.id))return false;
+      const status=integrityStatus(paper),flags=integrityFlagsOf(paper);
+      const wanted=integrityFilter.value;
+      if(wanted){
+        if(paper.role==="example")return false;
+        if(wanted==="flagged"&&status!=="flagged")return false;
+        if(wanted==="serious"&&!flags.some(flag=>typeof QUALITY_SERIOUS!=="undefined"&&QUALITY_SERIOUS.includes(flag.kind)))return false;
+        if(wanted==="unchecked"&&status!=="unchecked")return false;
+        if(["clear","error"].includes(wanted)&&status!==wanted)return false;
+      }
       const metadata=[paper.title,paper.authors,paper.doi,paper.year,paper.journal,paper.venue,...(paper.tags||[])];
       if(scope.value)metadata.push(paper.abstract,paper.notes);
       return metadata.join(" ").toLowerCase().includes(term)
         || (scope.value==="full"&&paper.pages?.some(page=>String(page||"").toLowerCase().includes(term)));
     });
-    $("#library-results").textContent=rows.length+" referensi";
+    $("#library-results").textContent=rows.length+" referensi"+(flaggedCount?" · "+flaggedCount+" ditandai integritas":"");
     $("#papers").innerHTML=rows.map(paper=>'<article class="library-reference">'+paperRow(paper)
       +'<p class="muted thin">'+esc(paper.doi?"DOI · "+paper.doi:"DOI belum tersedia")+' · '+(paper.abstract?"Abstrak tersedia":"Abstrak belum tersedia")+'</p>'
+      +(typeof qualityIntegrityBadge==="function"?qualityIntegrityBadge(paper):"")
       +(writable&&(!paper.doi||!paper.abstract)?btn("Lengkapi DOI dan abstrak","library-metadata:"+p.papers.indexOf(paper)):"")
+      +(writable&&paper.role!=="example"?' <button type="button" class="mini" data-integrity-paper="'+esc(paper.id)+'">Periksa integritas</button>':"")
       +'<details><summary>Abstrak</summary><p class="library-abstract">'+esc(paper.abstract?.trim()||"Abstrak belum tersedia.")+'</p></details>'
-      +libraryPdfActions(paper)+'</article>').join("")||'<div class="empty">Belum ada referensi yang cocok.</div>';
+      +manualPdfControl(paper)+libraryPdfActions(paper)+'</article>').join("")||'<div class="empty">Belum ada referensi yang cocok.</div>';
   }
   function update(){
     stored.value="";
     if(writable)$("#remove-library-filter").disabled=true;
     draw();
   }
-  query.oninput=collection.onchange=scope.onchange=update;
+  query.oninput=collection.onchange=scope.onchange=manual.onchange=integrityFilter.onchange=update;
+  const checkIntegrity=(values,label)=>run(async()=>{
+    if(pending)await save();
+    p=await json("/api/integrity-check",payload(values));
+    renderProjectLibrary();
+    const flagged=Object.values(p.methods.integrity?.records||{}).filter(row=>row?.flags?.length).length;
+    notify(label+" selesai · "+flagged+" rekaman ditandai.");
+  });
+  if(writable&&$("#lib-integrity-run"))$("#lib-integrity-run").onclick=event=>checkIntegrity({},"Pemeriksaan integritas");
+  $("#papers").onclick=event=>{
+    const button=event.target.closest("[data-integrity-paper]");
+    if(button)checkIntegrity({paper_id:button.dataset.integrityPaper,force:true},"Pemeriksaan integritas referensi");
+  };
   stored.onchange=()=>{
     const item=stored.value===""?null:saved[Number(stored.value)];
     if(writable){

@@ -19,6 +19,8 @@ from pathlib import PurePath
 from functools import lru_cache
 import xml.etree.ElementTree as ET
 
+import integrity
+
 
 DOI_PATTERN = re.compile(r"10\.\d{4,9}/[^\s<>\"\\]+", re.I)
 MAX_UPLOAD = 30 * 1024 * 1024
@@ -117,7 +119,7 @@ def _work(item):
         for author in item.get("author", [])
     ]
     years = (item.get("issued") or {}).get("date-parts") or [[]]
-    return _paper(
+    paper = _paper(
         _plain(first("title")), "; ".join(filter(None, names)), years[0][0] if years[0] else "",
         item.get("DOI"), _plain(item.get("abstract")), origin="Crossref", journal=first("container-title"),
         url=item.get("URL", ""), article_url=((item.get("resource") or {}).get("primary") or {}).get("URL"),
@@ -127,6 +129,10 @@ def _work(item):
         references=_reference_dois(ref.get("DOI") or ref.get("unstructured") for ref in item.get("reference", [])),
         citation_count=item.get("is-referenced-by-count"), kind=CROSSREF_KIND.get(item.get("type"), "misc"),
     )
+    flags = integrity.flags_from_crossref(item)
+    if flags:
+        paper["integrity_flags"] = flags
+    return paper
 
 
 def crossref_query(query, year_from, year_to, fields, *, native_terms=False):
@@ -383,6 +389,7 @@ def _bibtex(text, filename, digest):
 
 
 PDF_RETRIEVAL_VERSION = 3
+MANUAL_PDF_STATUSES = {"needs_access", "retry", "blocked_by_source"}
 PDF_TIMEOUT = 30
 PMC_BUCKET = "https://pmc-oa-opendata.s3.amazonaws.com/"
 OPEN_PDF_HOSTS = {
@@ -394,6 +401,21 @@ OPEN_PDF_HOSTS = {
     "link.springer.com", "bmccancer.biomedcentral.com", "bmcmedicine.biomedcentral.com",
     "www.nature.com", "www.dovepress.com", "www.cureus.com",
 }
+
+
+def mark_manual_pdf(agent, ident, status, at=""):
+    agent.setdefault("manualUpload", {})[ident] = {
+        "auto": True, "at": at or status.get("at") or "",
+        "status": status.get("status") or "", "detail": status.get("detail") or "",
+        "version": status.get("version") or PDF_RETRIEVAL_VERSION}
+
+
+def clear_manual_pdf(agent, ident):
+    entries = agent.get("manualUpload")
+    if isinstance(entries, dict):
+        entries.pop(ident, None)
+        if not entries:
+            agent.pop("manualUpload", None)
 
 
 @lru_cache(maxsize=512)
@@ -1008,6 +1030,9 @@ def export(fmt, state):
     if fmt == "package":
         import manuscript
         return manuscript.package(state), "application/zip", stem + "-submission.zip"
+    if fmt == "audit":
+        import manuscript
+        return manuscript.audit_package(state), "application/zip", stem + "-audit.zip"
     if fmt == "csv":
         return _csv(state), "text/csv; charset=utf-8", stem + ".csv"
     if fmt == "csl":

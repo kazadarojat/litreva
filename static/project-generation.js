@@ -101,7 +101,8 @@ function generationComposer() {
     +'<p>Mulai dari pertanyaanmu, atau pilih contoh untuk mengisi prompt.</p>'
     +'<div class="chat-examples" role="group" aria-label="Contoh tugas riset">'+chatExamples.map((example,i)=>
       '<button type="button" class="btn" data-chat-example="'+i+'" title="'+esc(example.prompt)+'">'+esc(example.label)+'</button>').join("")
-    +'<button type="button" class="btn revelation-launch" data-a="revelation">'+icon("bulb")+'Revelation</button></div></div>'
+    +'<button type="button" class="btn revelation-launch" data-a="revelation">'+icon("bulb")+'Revelation</button>'
+    +'<button type="button" class="btn advice-launch" data-a="app:advice">'+icon("advice")+'Litreva Advice</button></div></div>'
     +'<div id="generation-transcript" aria-label="Percakapan perencanaan"></div>'
     +'<form id="generation-form" class="chat-composer"><label class="sr-only" for="research-prompt">Prompt riset</label>'
     +'<textarea id="research-prompt" name="prompt" required minlength="5" maxlength="4000" placeholder="Contoh: Buat tinjauan literatur tentang umpan balik AI pada tulisan mahasiswa."></textarea>'

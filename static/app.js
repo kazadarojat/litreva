@@ -17,7 +17,9 @@ icons.overview=icons.matrix;
 icons.synthesis=icons.matrix;groups[0][1].splice(4,0,["synthesis","Sintesis & klaim"]);
 icons.prisma=icons.screening;icons.meta=icons.maps;icons.aiappraisal=icons.appraisal;groups[1][1].push(["prisma","Diagram PRISMA"],["meta","Meta-analisis"],["aiappraisal","AI Critical Appraisal"]);
 icons.explore=icons.maps;icons.metrics=icons.matrix;icons.ask=icons.search;groups[0][1].splice(2,0,["explore","Jelajah sitasi"],["ask","Tanya artikel"]);groups[1][1].push(["metrics","Metrik sitasi"]);
+icons.advice="M9 18h6m-5 3h4M9 15v-1a6 6 0 1 1 6 0v1";groups[0][1].splice(4,0,["advice","Litreva Advice"]);
 icons.chart=icons.maps;groups[1][1].push(["chart","Visualisasi data"]);
+icons.quality=icons.appraisal;groups[1][1].push(["quality","Mutu & pembaruan review"]);
 icons.prospero=icons.draft;groups[0][1].push(["prospero","Daftar PROSPERO"]);
 icons.studio=icons.chart;groups[0][1].push(["studio","AI Visual Studio"]);
 icons.about="M12 11v6 M12 7h.01 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0";
@@ -28,9 +30,9 @@ const appEnglish={
   "Ruang kerja":"Workspace","Ruang kerja lokal":"Local workspace","Pengaturan Litreva":"Litreva settings",
   "Buka navigasi":"Open navigation","Bahasa aplikasi":"App language","Bahasa tampilan":"Display language",
   "Proyek aktif":"Active project","Riset proyek":"Research workspace","Analisis":"Analysis","Pemeriksaan":"Checks",
-  "Jelajah sitasi":"Citation explorer","Tanya artikel":"Ask papers","Pustaka":"Library","Matriks bukti":"Evidence matrix",
+  "Jelajah sitasi":"Citation explorer","Tanya artikel":"Ask papers","Litreva Advice":"Litreva Advice","Pustaka":"Library","Matriks bukti":"Evidence matrix",
   "Sintesis & klaim":"Synthesis & claims","Manuskrip":"Manuscript","Daftar PROSPERO":"PROSPERO registration",
-  "Seleksi studi":"Study screening","Bibliometrik":"Bibliometrics","Diagram PRISMA":"PRISMA diagram",
+  "Seleksi studi":"Study screening","Mutu & pembaruan review":"Review quality & updates","Bibliometrik":"Bibliometrics","Diagram PRISMA":"PRISMA diagram",
   "Meta-analisis":"Meta-analysis","Metrik sitasi":"Citation metrics","Visualisasi data":"Data visualization",
   "Tes Plagiasi":"Similarity check","Jurnal tujuan":"Target journal","Profil Peneliti":"Researcher profile",
   "Pengaturan proyek":"Project settings","Anggota proyek":"Project members","Profil":"Profile","Akun dan sesi":"Account and session",
@@ -122,11 +124,12 @@ function navButton(key,label){
 }
 const appDescriptions={
   overview:"Progres dan milestone",search:"Cari paper lintas basis data",explore:"Referensi, pengutip, dan karya serupa",
-  ask:"Tanya PDF dan periksa kutipan",library:"Impor PDF, RIS, dan BibTeX",matrix:"Bandingkan temuan antarartikel",
+  ask:"Tanya PDF dan periksa kutipan",advice:"Konsultasi proyek sebagai pembimbing, rekan, atau editor",library:"Impor PDF, RIS, dan BibTeX",matrix:"Bandingkan temuan antarartikel",
   synthesis:"Ringkas temuan dan audit klaim",draft:"Tulis dan ekspor naskah",prospero:"Siapkan dan salin isian registrasi review",
   screening:"Catat seleksi dan alasan eksklusi",appraisal:"Nilai studi secara manual",
   maps:"Peta kata kunci dan sitasi",prisma:"Buat diagram alur seleksi",meta:"Hitung efek dan buat forest plot",
   aiappraisal:"Usulan penilaian per domain",metrics:"Sitasi, h-index, dan g-index",chart:"Buat grafik dari CSV atau TSV",
+  quality:"Kappa, metrik review, integritas, living update, dan bundel audit",
   studio:"Buat slide, figur, dan poster dari proyek",
   similarity:"Periksa kemiripan dengan pustaka",ai:"Lihat penggunaan AI dalam naskah",journal:"Periksa struktur dan batas kata"
 };
@@ -224,7 +227,7 @@ async function toggleProjectPicker(){
 function renderAbout(){
  root.innerHTML='<div class="about-litreva">'+heading("About Litreva","Ruang kerja riset untuk mencari literatur, mengelola bukti, dan menyusun manuskrip.",btn("Buka Home","go:home"))
    +'<section class="panel"><h2>Cara kerja</h2><p>Setiap proyek menyimpan pertanyaan riset, referensi, keputusan seleksi, matriks bukti, dan manuskrip. Overview menampilkan progres proyek.</p>'
-   +'<p>Litreva Search mengirim kueri ke basis data yang dipilih. Simpan hasil yang relevan ke Pustaka untuk diteruskan ke Seleksi Studi dan Matriks Bukti. Jika penyedia AI sudah diatur, Litreva dapat membantu ekstraksi, penilaian artikel, dan penulisan draf. Periksa hasil AI terhadap sumber aslinya sebelum digunakan.</p></section>'
+   +'<p>Litreva Search mengirim kueri ke basis data yang dipilih. Simpan hasil yang relevan ke Pustaka untuk diteruskan ke Seleksi Studi dan Matriks Bukti. Jika penyedia AI sudah diatur, Litreva dapat membantu ekstraksi, penilaian artikel, penulisan draf, dan konsultasi proyek melalui <strong>Litreva Advice</strong> sebagai pembimbing, rekan sejawat, atau editor jurnal. Periksa hasil AI terhadap sumber aslinya sebelum digunakan.</p></section>'
    +'<section class="panel"><h2>Cara menggunakan</h2><ol>'
    +'<li>Buka <strong>Home</strong>, lalu buat proyek baru atau mulai dari prompt.</li>'
    +'<li>Di <strong>Overview</strong>, lengkapi pertanyaan riset dan kerangka seperti PICO, PECO, atau PEO bila sesuai.</li>'
@@ -250,7 +253,7 @@ function render(){
  $("#settings").setAttribute("aria-label",ui("Pengaturan Litreva"));
  $("#menu").setAttribute("aria-label",ui("Buka navigasi"));
  $("#nav").innerHTML=navButton("home","Home")+groups.map(([group,items])=>'<div class="navlabel">'+ui(group==="Proyek aktif"&&!p?"Riset proyek":group)+'</div>'+items
-   .filter(([key])=>key==="overview"||key==="prospero"||!p?.methods.tools||p.methods.tools.includes(key)).map(([key,label])=>navButton(key,label)).join("")).join("")
+   .filter(([key])=>key==="overview"||key==="prospero"||key==="advice"||key==="quality"||!p?.methods.tools||p.methods.tools.includes(key)).map(([key,label])=>navButton(key,label)).join("")).join("")
    +navButton("profile","Profil Peneliti")+navButton("about","About Litreva");
  if(view==="home"){renderHome()}
  else if(view==="about"){renderAbout()}
@@ -272,9 +275,11 @@ function render(){
  else if(view==="explore"){renderCitationExplore()}
  else if(view==="metrics"){renderCitationMetrics()}
  else if(view==="ask"){renderAskPapers()}
+ else if(view==="advice"){renderAdvice()}
  else if(view==="prisma"){renderPrisma()}
  else if(view==="meta"){renderMeta()}
  else if(view==="chart"){renderDataChart()}
+ else if(view==="quality"){renderReviewQuality()}
  else if(view==="aiappraisal"){renderAiAppraisal()}
  else if(view==="library"){renderProjectLibrary()}
  else if(view==="matrix"){renderEvidenceMatrix()}
@@ -475,9 +480,10 @@ async function action(a,el){const [op,arg,sub]=a.split(":");if(await manageProje
  if(op==="import"){modal("Impor referensi",'<div class="stack"><label>Berkas PDF, RIS, BibTeX, atau daftar DOI<input type="file" id="files" multiple accept=".pdf,.ris,.bib,.bibtex,.doi,.txt"></label><label>Atau impor folder PDF<input type="file" id="pdf-folder" webkitdirectory multiple></label>'+input("Atau masukkan DOI","doi")+'<label>Peran<select id="role"><option value="evidence">Sumber bukti</option><option value="example">Contoh penulisan</option></select></label>'+btn("Impor ke pustaka","doimport","primary")+'</div>');return}
  if(op==="doimport"){const files=[...$("#files").files,...Array.from($("#pdf-folder").files).filter(file=>/\.pdf$/i.test(file.name))],doi=$("#doi").value.trim(),role=$("#role").value;if(doi)files.push(new File([doi],"references.doi"));if(!files.length)throw Error("Pilih berkas atau masukkan DOI.");const errors=[];for(const f of files){try{if(f.size>30*1024*1024)throw Error("Batas 30 MB per berkas.");const data=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(",")[1]);r.onerror=rej;r.readAsDataURL(f)});p=await json("/api/import",payload({filename:f.name,file:data,role}))}catch(e){errors.push(f.name+" — "+e.message)}}render();if(errors.length)throw Error(errors.join(" · "));dialog.close();notify("Impor selesai.");return}
 
- if(["library-pdf","library-retrieve","library-ask","library-metadata"].includes(op)){
+ if(["library-pdf","library-retrieve","library-ask","library-metadata","library-upload"].includes(op)){
    const paper=p.papers[Number(arg)];
    if(!paper)throw Error("Referensi tidak ditemukan.");
+   if(op==="library-upload")return manualPdfForm(paper);
    if(op==="library-metadata"){
      if(pending)await save();
      p={...p,...await json("/api/library/complete-metadata",payload({paper_id:paper.id}))};
@@ -527,7 +533,7 @@ async function action(a,el){const [op,arg,sub]=a.split(":");if(await manageProje
  if(op==="claim"){const z=p.claims[+arg],x=p.papers.find(v=>v.id===z.paper_id);modal("Jejak bukti",'<p>'+esc(z.text)+'</p><b>'+esc(x?.title)+'</b><p>'+esc(z.page?"Halaman "+z.page:"Abstrak")+'</p><blockquote>'+esc(z.quote)+'</blockquote>'+pdfLink(x,z.page)+visualProof(z));return}
  if(op==="versions"){modal("Riwayat revisi",p.history.slice().reverse().map((x,i)=>'<details><summary>'+esc(x.at)+'</summary><pre>'+esc(x.text)+'</pre>'+btn("Pulihkan","restore:"+(p.history.length-1-i),"mini")+'</details>').join("")||"Belum ada revisi sebelumnya.");return}
  if(op==="close"){dialog.close();return}
- if(op==="export"){if(["docx","pdf","latex"].includes(arg)){const missing=missingStatements();if(missing.length&&!confirm("Deklarasi penulis belum lengkap:\n- "+missing.join("\n- ")+"\n\nEkspor sebagai draf yang belum siap submit?"))return;const weak=new Set(p.claims.filter(c=>c.support&&c.support.verdict!=="supported"&&p.draft.includes(c.text)).map(c=>c.text)).size;if(weak&&!confirm(weak+" kalimat dinilai AI belum didukung penuh oleh kutipannya (lihat Sintesis & klaim). Tetap ekspor?"))return}if(pending)await save();const r=await req("/api/export",payload({format:arg,...(sub?{citation_style:sub}:{})}));if(sub&&dialog.open)dialog.close();const href=URL.createObjectURL(await r.blob()),link=document.createElement("a");link.href=href;const title=["docx","pdf"].includes(arg)?p.methods.manuscript?.title||p.name:p.name;link.download="Litreva - "+title.replace(/[<>:"/\\|?*]/g," ").trim()+(arg==="poster"?" - poster":["docx","pdf"].includes(arg)&&p.methods.manuscript?.overrideStatus==="selection_report"?" - laporan seleksi":"")+"."+(arg==="bibtex"?"bib":arg==="package"?"zip":arg==="csl"?"json":["latex","poster"].includes(arg)?"tex":arg);link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);return}
+ if(op==="export"){if(["docx","pdf","latex"].includes(arg)){const missing=missingStatements();if(missing.length&&!confirm("Deklarasi penulis belum lengkap:\n- "+missing.join("\n- ")+"\n\nEkspor sebagai draf yang belum siap submit?"))return;const weak=new Set(p.claims.filter(c=>c.support&&c.support.verdict!=="supported"&&p.draft.includes(c.text)).map(c=>c.text)).size;if(weak&&!confirm(weak+" kalimat dinilai AI belum didukung penuh oleh kutipannya (lihat Sintesis & klaim). Tetap ekspor?"))return}if(pending)await save();const r=await req("/api/export",payload({format:arg,...(sub?{citation_style:sub}:{})}));if(sub&&dialog.open)dialog.close();const href=URL.createObjectURL(await r.blob()),link=document.createElement("a");link.href=href;const title=["docx","pdf"].includes(arg)?p.methods.manuscript?.title||p.name:p.name;link.download="Litreva - "+title.replace(/[<>:"/\\|?*]/g," ").trim()+(arg==="poster"?" - poster":arg==="audit"?" - bundel audit":["docx","pdf"].includes(arg)&&p.methods.manuscript?.overrideStatus==="selection_report"?" - laporan seleksi":"")+"."+(arg==="bibtex"?"bib":["package","audit"].includes(arg)?"zip":arg==="csl"?"json":["latex","poster"].includes(arg)?"tex":arg);link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);return}
 }
 document.addEventListener("click",e=>{const el=e.target.closest("[data-a]");if(el)run(()=>action(el.dataset.a,el),el)});
 document.addEventListener("click",e=>{

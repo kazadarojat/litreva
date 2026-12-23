@@ -68,6 +68,55 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(len(result["papers"]), 1)
         self.assertEqual(pdf, (200, b"%PDF-1"))
 
+    def test_failed_retrieval_flags_manual_upload_and_upload_clears_it(self):
+        with TemporaryDirectory() as temp, server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler) as http:
+            with patch.object(server, "DATA", Path(temp)), patch.object(server, "TEAM", Team(Path(temp))):
+                thread = threading.Thread(target=http.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    port = http.server_port
+                    _, raw = self.request(port, "POST", "/api/new", {"name": "Uji"})
+                    project = json.loads(raw)
+                    _, raw = self.request(port, "POST", "/api/import", {
+                        "id": project["id"], "rev": project["rev"],
+                        "papers": [library._paper("Studi PDF", doi="10.1234/abc", abstract="Abstrak.")]})
+                    project = json.loads(raw)
+                    paper_id = project["papers"][0]["id"]
+                    failed = {"status": "blocked_by_source", "version": library.PDF_RETRIEVAL_VERSION,
+                              "provider": "", "url": "", "detail": "PDF belum diperoleh. OpenAlex: HTTP 403."}
+                    with patch.object(library, "retrieve_open_pdf", return_value=(failed, None, None)):
+                        status, raw = self.request(port, "POST", "/api/retrieve-fulltext", {
+                            "id": project["id"], "rev": project["rev"], "paper_id": paper_id})
+                    self.assertEqual(status, 200, raw)
+                    project = json.loads(raw)
+                    agent = project["methods"]["agentic"]
+                    self.assertTrue(agent["manualUpload"][paper_id]["auto"])
+                    self.assertNotIn(paper_id, agent.get("unavailable") or {})
+                    parsed = [library._paper("Studi PDF", doi="10.1234/abc", pages=["teks lengkap"], identity="x")]
+                    with patch.object(library, "ingest", return_value=parsed):
+                        status, raw = self.request(port, "POST", "/api/upload-pdf", {
+                            "id": project["id"], "rev": project["rev"], "paper_id": paper_id,
+                            "filename": "studi.pdf", "file": b64encode(b"%PDF-1").decode()})
+                    self.assertEqual(status, 200, raw)
+                    result = json.loads(raw)
+                    paper = next(row for row in result["papers"] if row["id"] == paper_id)
+                    self.assertEqual(paper["pages"], ["teks lengkap"])
+                    agent = result["methods"]["agentic"]
+                    self.assertNotIn(paper_id, agent.get("manualUpload") or {})
+                    self.assertEqual(agent["retrieval"][paper_id]["status"], "retrieved")
+                    status, _ = self.request(port, "GET", f"/api/project/{project['id']}/pdf/{paper_id}")
+                    self.assertEqual(status, 200)
+                    wrong = [library._paper("Artikel lain", doi="10.9999/other", pages=["teks"], identity="y")]
+                    with patch.object(library, "ingest", return_value=wrong):
+                        status, raw = self.request(port, "POST", "/api/upload-pdf", {
+                            "id": project["id"], "rev": result["rev"], "paper_id": paper_id,
+                            "filename": "salah.pdf", "file": b64encode(b"%PDF-1").decode()})
+                    self.assertEqual(status, 422)
+                    self.assertIn("DOI PDF tidak cocok", json.loads(raw)["error"])
+                finally:
+                    http.shutdown()
+                    thread.join()
+
     def test_project_attachment_pdf_follows_merged_record(self):
         records = {"a.ris": [library._paper("Sama", doi="10.1234/x", identity="a") | {"id": "first"}],
                    "b.pdf": [library._paper("Sama", doi="10.1234/x", pages=["teks"], identity="b") | {"id": "second"}]}

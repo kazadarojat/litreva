@@ -98,16 +98,40 @@
     methods.protocols ||= [];
     methods.screen ||= {};
     const active = methods.protocols.at(-1) || {v:1,text:""};
+    const overlap = methods.overlapCheck;
+    const history = arr(methods.protocolHistory);
+    const protocolLog = history.length ? '<details><summary>Riwayat perubahan protokol (' + history.length + ')</summary><div class="lm-scroll"><table class="lm-table"><thead><tr><th>Versi</th><th>Waktu</th><th>Kejadian</th><th>Catatan</th></tr></thead><tbody>'
+      + history.slice().reverse().map(row => '<tr><td>' + escape("v" + (row.v ?? "—")) + '</td><td>' + escape(dateLabel(row.at)) + '</td><td>' + escape(row.event || "") + '</td><td>' + escape(row.note || "") + '</td></tr>').join("")
+      + '</tbody></table></div></details>' : "";
+    const overlapRows = overlap?.results?.length ? '<div class="lm-scroll"><table class="lm-table"><thead><tr><th>Review terbit</th><th>Kemiripan</th><th>Kata kunci bersama</th></tr></thead><tbody>'
+      + overlap.results.slice(0, 8).map(row => '<tr><td>' + escape(row.title) + ' (' + escape(row.year || "n.d.") + ' · ' + escape(row.source || "") + ')'
+        + (row.doi ? ' <a target="_blank" rel="noreferrer" href="https://doi.org/' + encodeURI(row.doi) + '">DOI</a>' : '') + '</td><td>'
+        + Math.round((typeof row.similarity === "number" ? row.similarity : (row.similarity?.score || 0)) * 100) + '% · ' + escape(row.level || "") + '</td><td>' + escape(arr(row.shared).join(", ") || "—") + '</td></tr>').join("")
+      + '</tbody></table></div>' : "";
     root.innerHTML = '<section class="panel"><h2>Protokol seleksi</h2><p class="muted">Dua penilai bergantian memakai proyek lokal ini. Setiap orang memilih identitasnya sendiri. Pemisahan akun diperlukan untuk penilaian tersamar oleh tim.</p><form id="lm-protocol" class="lm-form">' +
       field("Kriteria inklusi dan eksklusi · versi " + active.v,'<textarea name="criteria" required rows="3">' + escape(active.text) + '</textarea>') +
-      '<div><button class="btn" type="submit">Simpan protokol</button></div></form></section><section class="panel"><h2>Keputusan per artikel</h2><div class="lm-grid">' +
+      '<div><button class="btn" type="submit">Simpan protokol</button></div></form>' + protocolLog + '</section><section class="panel"><h2>Keputusan per artikel</h2><div class="lm-grid">' +
       field("Tahap",'<select id="lm-stage"><option value="abstract">Judul dan abstrak</option><option value="full">Teks lengkap</option></select>') +
       field("Identitas lokal",'<select id="lm-reviewer"><option value="A">Reviewer A</option><option value="B">Reviewer B</option><option value="R">Penyelesai konflik</option></select>') +
       field("Cari studi",'<input type="search" id="lm-screen-search" placeholder="Judul, penulis, abstrak, atau tag">')+
       field("Status antrean",'<select id="lm-screen-queue"><option value="all">Semua</option>'+Object.entries(humanDecision).map(([v,label])=>option(v,label,null)).join("")+'</select>')+
       field("Urutan",'<select id="lm-screen-order"><option value="">Urutan pustaka</option><option value="priority">Prioritas dari keputusan saya</option></select>')+
-      '</div><p id="lm-priority-note" role="status"></p><div id="lm-worklist"></div></section><section class="panel"><h2>Alur seleksi</h2><div id="lm-flow"></div><div><button class="btn" id="lm-screen-report">Cetak laporan seleksi</button></div></section>';
+      '</div><p id="lm-priority-note" role="status"></p><div id="lm-worklist"></div></section>'
+      + '<section class="panel"><h2>Kebaruan review</h2><p class="muted">Bandingkan topik proyek dengan review sistematis, meta-analisis, dan scoping review yang sudah terbit. Hasil ini bukan pengganti pencarian PROSPERO atau Cochrane.</p>'
+      + '<div class="lm-actions"><button type="button" class="btn" id="lm-overlap-run">Periksa review serupa</button></div>'
+      + (overlap ? '<div class="notice"><strong>' + escape(overlap.message || "") + '</strong><p class="muted thin">Kueri: ' + escape(overlap.query || "") + ' · ' + escape(dateLabel(overlap.at)) + ' · tinggi ' + escape(overlap.counts?.high ?? 0) + ' · sedang ' + escape(overlap.counts?.moderate ?? 0) + ' · rendah ' + escape(overlap.counts?.low ?? 0) + '</p></div>'
+        + overlapRows + arr(overlap.errors).map(message => '<p class="notice">' + escape(message) + '</p>').join("") : '<p class="muted thin">Belum ada hasil overlap check.</p>')
+      + '</section><section class="panel"><h2>Alur seleksi</h2><div id="lm-flow"></div><div><button class="btn" id="lm-screen-report">Cetak laporan seleksi</button></div></section>';
     const q = selector => root.querySelector(selector);
+    q("#lm-overlap-run").onclick = event => run(async () => {
+      if (pending) await save();
+      const result = await json("/api/overlap-check", payload({}));
+      p.rev = result.rev; p.updated = result.updated;
+      p.methods.overlapCheck = result.methods.overlapCheck;
+      methods.overlapCheck = result.methods.overlapCheck;
+      screening(api);
+      notify("Pemeriksaan kebaruan selesai.");
+    }, event.currentTarget);
     q("#lm-protocol").onsubmit = async event => {
       event.preventDefault();
       const text = event.target.criteria.value.trim();

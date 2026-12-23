@@ -544,7 +544,10 @@ def screening_vote(methods, paper, stage, official_decisions=None):
     """(verdict, automated): publication years first, then reviewers, then Agent Override."""
     def saved():
         if official_decisions is not None:
-            verdict=(official_decisions.get(paper["id"]) or {}).get(stage,{}).get("vote")
+            decision=(official_decisions.get(paper["id"]) or {}).get(stage,{})
+            if decision.get("status") in ("pending","conflict"):
+                return None, False
+            verdict=decision.get("vote")
             return verdict or override_vote(methods,paper,stage), not verdict
         key=json.dumps([paper["id"],stage],separators=(",",":"),ensure_ascii=False)
         record=(methods.get("screen") or {}).get(key) or {}

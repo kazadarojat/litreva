@@ -1,7 +1,10 @@
 """Checks for AI extraction, provider retry, manuscript language and author statements."""
 import io
 import unittest
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
+
+from team import Team, TeamError
 
 import docx
 
@@ -98,6 +101,41 @@ class RetryTests(unittest.TestCase):
         outcomes = [intelligence.RejectedDraft("bad"), {"text": "ok"}]
         with patch.object(intelligence, "_draft", side_effect=outcomes):
             self.assertEqual(intelligence.draft({}, True), {"text": "ok"})
+
+
+class ReviewerStatusTests(unittest.TestCase):
+    def test_open_team_decisions_are_not_replaced_by_automation(self):
+        paper = {"id": "a"}
+        with patch.object(generation, "override_vote", return_value="include") as override:
+            for status in ("pending", "conflict"):
+                official = {"a": {"abstract": {"status": status}}}
+                self.assertEqual(generation.screening_vote({}, paper, "abstract", official), (None, False))
+            self.assertEqual(generation.screening_vote({}, paper, "abstract", {"a": {"abstract": {"vote": "exclude"}}}),
+                             ("exclude", False))
+            override.assert_not_called()
+            self.assertEqual(generation.screening_vote({}, paper, "abstract", {}), ("include", True))
+
+    def test_team_status_preserves_blind_review_and_resolution(self):
+        with TemporaryDirectory() as directory:
+            team = Team(directory)
+            with team._db() as connection:
+                for uid, role in (("a", "reviewer"), ("b", "reviewer"), ("r", "reader")):
+                    connection.execute("INSERT INTO team_users VALUES(?,?,?,?,?)", (uid, uid, uid, b"", b""))
+                    connection.execute("INSERT INTO team_roles VALUES(?,?,?)", ("project", uid, role))
+                connection.execute("INSERT INTO team_votes VALUES(?,?,?,?,?,?,?)",
+                                   ("project", "paper", "abstract", "a", "exclude", "Blind reason", 1))
+            reader = {"id": "r"}
+            self.assertEqual(team.decisions("project", reader), {"paper": {"abstract": {"status": "pending", "count": 1}}})
+            with team._db() as connection:
+                connection.execute("INSERT INTO team_votes VALUES(?,?,?,?,?,?,?)",
+                                   ("project", "paper", "abstract", "b", "include", "Other reason", 2))
+            self.assertEqual(team.decisions("project", reader), {"paper": {"abstract": {"status": "conflict", "count": 2}}})
+            with team._db() as connection:
+                connection.execute("INSERT INTO team_resolutions VALUES(?,?,?,?,?,?,?)",
+                                   ("project", "paper", "abstract", "a", "include", "Resolved", 3))
+            self.assertEqual(team.decisions("project", reader), {"paper": {"abstract": {"vote": "include", "reason": "Resolved"}}})
+            with self.assertRaises(TeamError):
+                team.decisions("project", {"id": "unauthorized"})
 
 
 class ExportTests(unittest.TestCase):

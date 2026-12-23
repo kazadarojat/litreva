@@ -148,6 +148,7 @@ class PipelineTests(unittest.TestCase):
         pipeline.run(env, settings())
         self.assertEqual((self.state(env)["status"], self.state(env)["stage"]), ("blocked", "upload"))
         self.assertEqual(self.state(env)["items"], ["Study 1"])
+        self.assertTrue(env.project["methods"]["agentic"]["manualUpload"]["p1"]["auto"])
         env.project["papers"][0]["pages"] = [TEXT]
         self.ai.calls.clear()
         pipeline.run(env, settings())
@@ -174,8 +175,17 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(retrieve.call_count, 9)
             self.assertEqual((self.state(env)["status"], self.state(env)["stage"]), ("blocked", "retrieval"))
             self.assertNotIn("unavailable", env.project["methods"]["agentic"])
+            self.assertEqual(set(env.project["methods"]["agentic"]["manualUpload"]), {"p0", "p1", "p2"})
+            self.assertTrue(all(flag["auto"] for flag in env.project["methods"]["agentic"]["manualUpload"].values()))
             self.assertFalse(env.project["draft"])
             self.assertTrue(any("HTTP 503" in line for line in self.state(env)["items"]))
+
+    def test_successful_retrieval_clears_manual_upload_flag(self):
+        env = Env(review([record(1, pages=False)]))
+        env.project["methods"]["agentic"]["manualUpload"] = {"p1": {"auto": True, "status": "needs_access"}}
+        pipeline.run(env, settings())
+        self.assertNotIn("manualUpload", env.project["methods"]["agentic"])
+        self.assertEqual(self.state(env)["status"], "done")
 
     def test_old_unavailable_retries_new_retrieval_and_clears_stale_mark(self):
         env = Env(review([record(1, pages=False)]))

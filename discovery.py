@@ -12,6 +12,7 @@ from time import monotonic
 from xml.etree import ElementTree
 
 import library
+import integrity
 import search_query
 
 SOURCES = ("Crossref", "OpenAlex", "PubMed", "Europe PMC", "Semantic Scholar", "Scopus", "Web of Science", "ClinicalTrials.gov")
@@ -159,12 +160,16 @@ def openalex_papers(rows):
     for x in rows:
         words = [(i,w) for w, indexes in (x.get("abstract_inverted_index") or {}).items() for i in indexes]
         if x.get("title"):
-            papers.append(library._paper(x["title"], "; ".join(a["author"].get("display_name") or "" for a in x.get("authorships",[])),
+            paper = library._paper(x["title"], "; ".join(a["author"].get("display_name") or "" for a in x.get("authorships",[])),
                 x.get("publication_year"), x.get("doi"), " ".join(w for _,w in sorted(words)), origin="OpenAlex", identity=x["id"],
                 citation_count=x.get("cited_by_count"), url=x["id"],
                 article_url=(x.get("primary_location") or {}).get("landing_page_url"), counts_by_year=x.get("counts_by_year") or [],
                 pdf_url=(x.get("best_oa_location") or {}).get("pdf_url") or (x.get("primary_location") or {}).get("pdf_url"),
-                open_access=(x.get("open_access") or {}).get("is_oa")))
+                open_access=(x.get("open_access") or {}).get("is_oa"))
+            flags = integrity.flags_from_openalex(x)
+            if flags:
+                paper["integrity_flags"] = flags
+            papers.append(paper)
     return papers
 
 

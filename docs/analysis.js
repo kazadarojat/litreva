@@ -21,8 +21,10 @@
   }
 
   function eligible(p,paper) {
-    if (!paper || paper.role==="example" || paper.excluded || Object.hasOwn(p.methods.duplicateRecords||{},paper.id)) return false;
+    if (!paper || paper.role==="example" || paper.excluded || p.official_exclusions?.includes(paper.id) || Object.hasOwn(p.methods.duplicateRecords||{},paper.id)) return false;
     return !["abstract","full"].some(stage => {
+      const official=p.official_decisions?.[paper.id]?.[stage];
+      if(official)return ["exclude","unavailable"].includes(official.vote);
       const dec=p.methods?.screen?.[JSON.stringify([paper.id,stage])];
       const a=dec?.votes?.A?.vote,b=dec?.votes?.B?.vote;
       return ["exclude","unavailable"].includes(dec?.resolution?.vote || (a===b ? a : ""));
@@ -51,6 +53,16 @@
     return [item.paper_id,item.page,item.quote,eligible(p,paper),
       p.cells.filter(c=>c.paper_id===item.paper_id && c.quote===item.quote).map(c=>[c.column,c.value,c.status])];
   }
+
+  window.claimReviewState=function(p,text,refs){
+    const key=claimKey(text), snapshot=JSON.stringify(refs.map(c=>referenceSnapshot(p,c)));
+    const revisions=(p.methods.analysis?.reviews||[]).filter(r=>r.key===key);
+    const current=revisions.filter(r=>r.snapshot===snapshot);
+    const latest=Object.values(Object.fromEntries(current.map(r=>[r.reviewer,r])));
+    const issues=[...new Set(refs.flatMap(c=>factIssues(p,c,true)))];
+    if(revisions.length && !current.length) issues.push("Revisi bukti berbeda dari saat penilaian terakhir.");
+    return {key,snapshot,revisions,latest,issues,disagree:new Set(latest.map(r=>r.status)).size>1};
+  };
 
   window.renderAnalysis=function renderAnalysis({p,root,save,notify,verify}) {
     installedStyle();
@@ -128,19 +140,10 @@
         });
       });
     }
-    function reviewState(text,refs){
-      const key=claimKey(text), snapshot=JSON.stringify(refs.map(c=>referenceSnapshot(p,c)));
-      const revisions=data.reviews.filter(r=>r.key===key);
-      const current=revisions.filter(r=>r.snapshot===snapshot);
-      const latest=Object.values(Object.fromEntries(current.map(r=>[r.reviewer,r])));
-      const issues=[...new Set(refs.flatMap(c=>factIssues(p,c,true)))];
-      if(revisions.length && !current.length) issues.push("Revisi bukti berbeda dari saat penilaian terakhir.");
-      return {key,snapshot,revisions,latest,issues,disagree:new Set(latest.map(r=>r.status)).size>1};
-    }
     function renderClaims(){
       const filter=query("#la-claims-filter").value,container=query("#la-claims");
       container.innerHTML=claimRows.map(([text,refs],i)=>{
-        const s=reviewState(text,refs);
+        const s=window.claimReviewState(p,text,refs);
         const ai=refs.every(c=>c.support)?refs[0].support:null;
         if(filter==="ai" && (!ai || ai.verdict==="supported")) return "";
         if(filter==="pending" && s.latest.length || filter==="stale" && !s.issues.length || filter==="disagree"&&!s.disagree || filter!=="ai"&&labels[filter]&&!s.latest.some(r=>r.status===filter)) return "";
@@ -151,7 +154,7 @@
       }).join("")||'<p class="la-meta">Belum ada klaim untuk filter ini. Terima draf bersumber atau setujui ringkasan tematik terlebih dahulu.</p>';
       container.querySelectorAll("[data-review]").forEach(f=>f.onsubmit=e=>{
         e.preventDefault();
-        const [text,refs]=claimRows[Number(f.dataset.review)],s=reviewState(text,refs);
+        const [text,refs]=claimRows[Number(f.dataset.review)],s=window.claimReviewState(p,text,refs);
         const reason=f.elements.reason.value.trim();if(!reason)return notify("Tuliskan alasan penilaian.");
         const r={key:s.key,text,snapshot:s.snapshot,status:f.elements.status.value,reviewer:f.elements.reviewer.value,reason,at:new Date().toISOString()};
         commit(()=>data.reviews.push(r),()=>data.reviews.pop(),()=>{renderClaims();notify("Penilaian disimpan.");});

@@ -204,6 +204,7 @@ function publicationYearVerdict(paper){
 function agenticPanel(editable){
   const job=p.methods.agentic;
   if(!job||!editable)return "";
+  const manualNeeded=evidencePapers().filter(paper=>typeof manualPdfRecord==="function"&&manualPdfRecord(paper));
   return '<section class="panel stack"><h2>Litreva Agentic</h2>'
     +'<form id="agent-override-launch" class="agent-override-launch stack"><h3>Litreva Agent Override</h3>'
     +'<p>Pantau agen saat membuka alat, membaca sumber, dan menulis naskah.</p>'
@@ -217,6 +218,7 @@ function agenticPanel(editable){
     +(p.methods.generation?.kind==="meta"?'<label>Alasan memakai sintesis naratif bila pooling tidak layak (opsional)<input name="narrativeReason" maxlength="600" value="'+esc(p.methods.synthesisDecision?.reason)+'"></label>':"")
     +'<label class="checkline"><input type="checkbox" name="finalizeUnretrieved"> Tetapkan sebagai tidak diperoleh jika pencarian salinan terbuka selesai tanpa PDF</label>'
     +'<div><button class="primary" type="submit">Aktifkan Agent Override</button></div></form>'
+    +(manualNeeded.length?'<div class="notice"><strong>'+manualNeeded.length+' laporan ditandai otomatis perlu unggah PDF manual.</strong> Buka Pustaka untuk mengunggah berkas. '+btn("Buka Pustaka","go:library")+'</div>':"")
     +(Object.keys(job.retrieval||{}).length?'<details><summary>Riwayat upaya memperoleh teks lengkap</summary><ul>'
       +evidencePapers().filter(paper=>Object.hasOwn(job.retrieval,paper.id)).map(paper=>{
         const row=job.retrieval[paper.id];
@@ -513,6 +515,7 @@ function screeningDecision(paper,stage) {
 function savedScreeningDecision(paper,stage) {
   if(teamState.enabled){
     const official=p.official_decisions?.[paper.id]?.[stage];
+    if(["pending","conflict"].includes(official?.status))return {};
     return official?.vote?official:overrideScreeningDecision(paper,stage);
   }
   const row=p.methods.screen?.[JSON.stringify([paper.id,stage])];
@@ -658,8 +661,10 @@ function renderOverview() {
   const editable=!teamState.enabled||p.access_role==="owner";
   const flow=projectPrismaFlow(p.methods.prisma||{});
   const noRef=flow.screened>0&&!flow.awaitingScreen&&!flow.awaitingFull&&!flow.reportsIncluded;
+  const reviewerTasks=reviewerQueue(p,screeningDecision,teamState.enabled);
   root.innerHTML=heading("Overview",p.name,editable?
     btn("Ekspor Markdown","project-export:"+p.id+":md")+btn("Ekspor JSON","project-export:"+p.id+":json"):"")
+    +reviewerDashboard(reviewerTasks,papers.length)
     +(generated?'<section class="panel stack"><h2>Proyek dari prompt</h2><p>'+esc(generationTypes[generated.kind])+' · '+esc(generationGoals[generated.goal])+'</p>'
       +(generated.journal?'<p>Jurnal tujuan · '+esc(generated.journal)+'</p>':"")
       +(generated.warnings?.length?'<ul>'+generated.warnings.map(message=>'<li>'+esc(message)+'</li>').join("")+'</ul>':"")
@@ -682,6 +687,7 @@ function renderOverview() {
     +stages.map(([label])=>'<th>'+esc(label)+'</th>').join("")+'</tr></thead><tbody>'+papers.map(x=>'<tr><th scope="row">'+esc(x.title)+'</th>'
     +stages.map(([,route,check])=>'<td>'+btn(check(x)?"Selesai":"Belum","go:"+route,"link")+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>'
     :'<p class="muted">Impor artikel sumber untuk melihat progres per publikasi.</p>'+btn("Impor referensi","import"))+'</section></div></div>';
+  bindReviewerDashboard(reviewerTasks);
   bindPipeline();
   bindAgentic();
   bindFramework(editable);
@@ -951,7 +957,10 @@ async function refreshTeamDecisions() {
   if(!teamState.enabled) return;
   const current=p.id;
   const remote=await json("/api/project/"+current);
-  if(p.id===current) p.official_decisions=remote.official_decisions;
+  if(p.id===current){
+    p.official_decisions=remote.official_decisions;
+    p.official_exclusions=remote.official_exclusions;
+  }
 }
 function projectPrismaFlow(values) {
   const flow=buildPrisma(evidencePapers(),values.duplicates??Object.keys(p.methods.duplicateRecords||{}).length,values.other||0);

@@ -24,6 +24,9 @@ from http.cookies import SimpleCookie, CookieError
 from urllib.parse import parse_qs, urlsplit
 
 import intelligence
+import advice
+import integrity
+import living
 import provider_storage
 import semantic
 import visual_evidence
@@ -39,6 +42,7 @@ import generation
 import project_transfer
 import research_exports
 import researcher_profile
+import review_metrics
 import review_tools
 from team import Team, TeamError
 
@@ -237,6 +241,7 @@ def new_project(name, question="", outline="", language="Indonesia"):
 
 
 def insert(p, user=None, pdfs=()):
+    integrity.capture(p)
     with db() as c:
         c.execute("INSERT INTO projects VALUES(?,?,?)", (p["id"], 1, json.dumps(p)))
         TEAM.grant_owner(user,p["id"],connection=c)
@@ -374,7 +379,8 @@ def merge(p, papers):
         if position < end:
             old = p["papers"][position]
             for key in ["abstract", "doi", "year", "authors", "pages", "references", "keywords", "journal", "citation_count",
-                        "author_names","volume","issue","pagination","table_blocks","url","article_url","pdf_url","open_access"]:
+                        "author_names","volume","issue","pagination","table_blocks","url","article_url","pdf_url","open_access",
+                        "integrity_flags"]:
                 if not old.get(key) and paper.get(key):
                     old[key] = paper[key]
                     if key=="abstract" and paper.get("abstract_source"):
@@ -386,6 +392,8 @@ def merge(p, papers):
             p["papers"].append(paper)
             index(position, paper)
         targets.append(p["papers"][position]["id"])
+    if any(integrity.inline_flags(paper) for paper in papers):
+        integrity.capture(p)
     return targets
 
 
@@ -791,6 +799,8 @@ class Handler(BaseHTTPRequestHandler):
                                                       credential=keys.get("OpenAlex","")))
             if action == "/api/meta":
                 return self.send(200,review_tools.meta(a["studies"],a["model"],a["measure"]))
+            if action == "/api/kappa":
+                return self.send(200,review_metrics.manual_kappa(a))
             if action == "/api/chart-data":
                 return self.send(200,research_exports.chart_data(a.get("text"),a.get("separator")))
             if action == "/api/wos-config":
@@ -966,7 +976,12 @@ class Handler(BaseHTTPRequestHandler):
             if action == "/api/readiness":
                 view=manuscript.without(p,official)
                 return self.send(200,{"checks":manuscript.readiness(view),"agreement":manuscript.agreement(view),
-                                      "certainty":manuscript.certainty(view)[1]})
+                                      "certainty":manuscript.certainty(view)[1],"integrity":integrity.summary(view),
+                                      "labels":review_metrics.KAPPA_LABELS})
+            if action == "/api/review-metrics":
+                view=manuscript.without(p,official)
+                return self.send(200,{"metrics":review_metrics.summary(view),"agreement":manuscript.agreement(view),
+                                      "labels":review_metrics.KAPPA_LABELS,"living":living.summary(view)})
             if action in {"/api/no-ref/suggest","/api/no-ref/revise"}:
                 decisions=TEAM.decisions(p["id"],user) if TEAM.status(user)["enabled"] else None
                 methods=p["methods"]
@@ -1177,10 +1192,54 @@ class Handler(BaseHTTPRequestHandler):
                             paper[key]=parsed[key]
                     uploaded_pdf=(p["id"],paper["id"],raw)
                     (agent.get("unavailable") or {}).pop(paper["id"],None)
+                    library.clear_manual_pdf(agent,paper["id"])
                 elif a.get("finalize_unretrieved") is True and status["status"]=="needs_access":
                     agent.setdefault("unavailable",{})[paper["id"]]=status["at"]
+                    library.clear_manual_pdf(agent,paper["id"])
                 else:
                     (agent.get("unavailable") or {}).pop(paper["id"],None)
+                    if status.get("status") in library.MANUAL_PDF_STATUSES:
+                        library.mark_manual_pdf(agent,paper["id"],status,status["at"])
+                    else:
+                        library.clear_manual_pdf(agent,paper["id"])
+            elif action == "/api/upload-pdf":
+                paper=next((row for row in p["papers"] if row["id"]==a.get("paper_id") and row.get("role")!="example"),None)
+                if not paper:
+                    raise ValueError("Rekaman tidak ditemukan.")
+                filename=Path(str(a.get("filename") or "manual.pdf")).name
+                if not filename.lower().endswith(".pdf"):
+                    raise ValueError("Pilih berkas PDF.")
+                if a.get("file") is None:
+                    raise ValueError("Pilih berkas PDF.")
+                try:
+                    data=base64.b64decode(a["file"],validate=True)
+                except (ValueError,TypeError):
+                    raise ValueError("Berkas PDF tidak valid.") from None
+                if not data.startswith(b"%PDF-"):
+                    raise ValueError("Berkas yang dipilih bukan PDF.")
+                parsed=library.ingest(filename,data)[0]
+                if not any(str(page or "").strip() for page in parsed.get("pages") or []):
+                    raise ValueError("PDF tidak berisi teks terbaca. Unggah salinan dengan OCR.")
+                expected=library._doi(paper.get("doi") or "")
+                found=library._doi(parsed.get("doi") or "")
+                if expected and found and expected!=found:
+                    raise ValueError("DOI PDF tidak cocok dengan referensi ini. Pilih berkas untuk artikel yang benar.")
+                paper["pages"]=parsed["pages"]
+                if parsed.get("table_blocks"):
+                    paper["table_blocks"]=parsed["table_blocks"]
+                else:
+                    paper.pop("table_blocks",None)
+                if not paper.get("abstract") and parsed.get("abstract"):
+                    paper["abstract"]=parsed["abstract"]
+                agent=p["methods"].setdefault("agentic",{})
+                agent.setdefault("retrieval",{})[paper["id"]]={
+                    "provider":"Unggah manual","status":"retrieved","url":"",
+                    "version":library.PDF_RETRIEVAL_VERSION,
+                    "detail":"PDF diunggah manual; teks lengkap dan tabel diekstrak.",
+                    "at":now(),"attempts":[{"provider":"Unggah manual","result":"retrieved"}]}
+                (agent.get("unavailable") or {}).pop(paper["id"],None)
+                library.clear_manual_pdf(agent,paper["id"])
+                uploaded_pdf=(p["id"],paper["id"],data)
             elif action == "/api/import":
                 if a.get("file") is not None:
                     data=base64.b64decode(a["file"],validate=True)
@@ -1201,8 +1260,15 @@ class Handler(BaseHTTPRequestHandler):
                     if a.get("role") == "example":
                         item["role"] = "example"
                 targets=merge(p,papers)
+                integrity.capture(p,targets)
                 if a.get("filename","").lower().endswith(".pdf"):
                     uploaded_pdf=(p["id"],targets[0],data)
+                    agent=p["methods"].setdefault("agentic",{})
+                    for ident in dict.fromkeys(targets):
+                        target=next((row for row in p["papers"] if row["id"]==ident),None)
+                        if target and any(str(page or "").strip() for page in target.get("pages") or []):
+                            (agent.get("unavailable") or {}).pop(ident,None)
+                            library.clear_manual_pdf(agent,ident)
             elif action == "/api/library/complete-metadata":
                 paper=next((item for item in p["papers"] if item["id"]==a.get("paper_id")),None)
                 if not paper:
@@ -1211,10 +1277,26 @@ class Handler(BaseHTTPRequestHandler):
                     discovery.complete_paper_metadata(paper)
                 except (OSError,ValueError,RuntimeError,KeyError,TypeError):
                     raise ValueError("Basis data metadata belum dapat diakses. Coba lagi.") from None
+                integrity.capture(p,[paper["id"]])
+            elif action == "/api/integrity-check":
+                sources=a.get("sources") or ["crossref","openalex"]
+                if (not isinstance(sources,list) or not sources
+                        or any(source not in ("crossref","openalex") for source in sources)):
+                    raise ValueError("Sumber pemeriksaan integritas tidak valid.")
+                only=[a["paper_id"]] if a.get("paper_id") else None
+                if only and not any(paper["id"]==only[0] for paper in p["papers"] if paper.get("role")!="example"):
+                    raise ValueError("Rekaman tidak ditemukan.")
+                integrity.check_project(p,only_ids=only,force=bool(a.get("force") or only),
+                                        limit=a.get("limit",40),sources=tuple(dict.fromkeys(sources)),now=now())
             elif action == "/api/extract":
                 paper = next((x for x in p["papers"] if x["id"] == a["paper_id"]),None)
                 if not paper or paper["id"] in (intelligence.excluded_ids(p)|official):
                     raise ValueError("Pilih artikel dengan peran sumber bukti.")
+                serious=sorted({flag["kind"] for flag in integrity.flags_for(p,paper)
+                                if flag.get("kind") in integrity.SERIOUS_KINDS})
+                if serious:
+                    raise ValueError("Artikel ditandai "+", ".join(serious)+
+                                     " dan tidak dapat diekstraksi sebagai bukti. Periksa integritas referensi.")
                 name, _ = intelligence._column(a["column"])
                 if name not in p["columns"]:
                     raise ValueError("Kolom ekstraksi tidak ditemukan.")
@@ -1257,6 +1339,11 @@ class Handler(BaseHTTPRequestHandler):
                     p["outline"]=[str(a["section"])[:200]]
                 if empty_selection is not None:
                     return self.send(200,intelligence.empty_screening_draft(p,empty_selection))
+                flagged=[paper for paper in manuscript.included_papers(p)
+                         if any(flag.get("kind") in integrity.SERIOUS_KINDS for flag in integrity.flags_for(p,paper))]
+                if flagged:
+                    raise ValueError(f"{len(flagged)} studi yang disertakan ditandai retraksi/penarikan/expression of concern. "
+                                     "Perbaiki status integritas sebelum menyusun sintesis.")
                 for paper in p["papers"]:
                     if paper["id"] in official:
                         paper["excluded"]=True
@@ -1275,6 +1362,15 @@ class Handler(BaseHTTPRequestHandler):
                     # Keep the batches that were checked before the provider failed.
                     if not any(c.get("support") for c in pending):
                         raise
+            elif action == "/api/advice":
+                if a.get("consent") is not True:
+                    raise ValueError("Izinkan pengiriman ringkasan proyek, pertanyaan, dan riwayat konsultasi ke penyedia AI.")
+                methods=p.setdefault("methods",{})
+                saved=methods.get("advice")
+                turns=saved.get("turns") if isinstance(saved,dict) and isinstance(saved.get("turns"),list) else []
+                turn=advice.consult(manuscript.without(p,official),a.get("persona"),a.get("question"),turns,True)
+                turn["id"]=uuid.uuid4().hex
+                methods["advice"]={"persona":turn["persona"],"turns":[*turns,turn][-advice.MAX_TURNS:]}
             elif action == "/api/peer-review":
                 if a.get("consent") is not True:
                     raise ValueError("Izinkan pengiriman naskah ke penyedia AI.")
@@ -1285,6 +1381,16 @@ class Handler(BaseHTTPRequestHandler):
                 keys=SEARCH_KEYS.get(user["id"] if user else None,{})
                 p["methods"]["priorReviews"]=manuscript.prior_reviews(p,lambda query,sources:discovery.search(
                     query,sources,openalex_key=keys.get("OpenAlex",""),semantic_key=keys.get("Semantic Scholar","")))
+            elif action == "/api/overlap-check":
+                keys=SEARCH_KEYS.get(user["id"] if user else None,{})
+                p["methods"]["overlapCheck"]=manuscript.overlap_check(p,lambda query,sources:discovery.search(
+                    query,sources,openalex_key=keys.get("OpenAlex",""),semantic_key=keys.get("Semantic Scholar","")))
+            elif action == "/api/living-update":
+                keys=SEARCH_KEYS.get(user["id"] if user else None,{})
+                def living_search(query,sources,start,end,**kwargs):
+                    return discovery.search(query,sources,start,end,openalex_key=keys.get("OpenAlex",""),
+                                            semantic_key=keys.get("Semantic Scholar",""),**kwargs)
+                living.update(p,a,living_search,merge,now=now())
             elif action == "/api/export":
                 if a.get("format") in ("docx","pdf","package"):
                     p["citation_style"]=a.get("citation_style","existing")

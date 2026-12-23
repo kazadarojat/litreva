@@ -6,14 +6,101 @@ function pdfLink(paper,page=1) {
 function localPdfUrl(paper,page=1){
   return "/api/project/"+encodeURIComponent(p.id)+"/pdf/"+encodeURIComponent(paper.id)+"#page="+Math.max(1,Number(page)||1);
 }
+function manualPdfRecord(paper){
+  if(!paper||paper.role==="example"||paper.pages?.some(text=>String(text||"").trim()))return null;
+  const agent=p?.methods?.agentic||{};
+  const saved=agent.manualUpload?.[paper.id];
+  if(saved&&typeof saved==="object"){
+    if(saved.dismissed)return null;
+    if(saved.manual)return saved;
+    if(saved.auto&&!Object.hasOwn(agent.unavailable||{},paper.id))return saved;
+  }
+  if(Object.hasOwn(agent.unavailable||{},paper.id))return null;
+  const attempt=agent.retrieval?.[paper.id];
+  if(attempt&&["needs_access","retry","blocked_by_source"].includes(attempt.status))
+    return {auto:true,derived:true,at:attempt.at||"",status:attempt.status,detail:attempt.detail||""};
+  return null;
+}
+function manualPdfEditable(paper){
+  return (!teamState.enabled||p.access_role==="owner")&&paper.role!=="example"&&!catalog.staticWeb;
+}
+function manualPdfControl(paper){
+  if(!paper||paper.role==="example"||catalog.staticWeb||paper.pages?.some(text=>String(text||"").trim()))return "";
+  const editable=manualPdfEditable(paper),record=manualPdfRecord(paper);
+  if(!editable&&!record)return "";
+  const title=record?.detail||"Centang bila PDF perlu diunggah manual.";
+  return '<label class="checkline library-manual-upload" title="'+esc(title)+'"><input type="checkbox" data-manual-pdf="'
+    +p.papers.indexOf(paper)+'" '+(record?"checked":"")+(editable?"":" disabled")+'><span>Perlu unggah PDF manual'
+    +(record?.auto?' <small>(otomatis)</small>':"")+'</span></label>';
+}
 function libraryPdfActions(paper){
   const index=p.papers.indexOf(paper);
   const remote=typeof paper.pdf_url==="string"&&/^https?:\/\//i.test(paper.pdf_url)
     ?'<a class="btn" target="_blank" rel="noopener noreferrer" href="'+esc(paper.pdf_url)+'">PDF di sumber</a>':"";
-  return '<div class="actions">'+(paper.pages?.length
+  const hasPages=paper.pages?.some(text=>String(text||"").trim());
+  const editable=manualPdfEditable(paper);
+  return '<div class="actions">'+(hasPages
     ?btn("Baca PDF","library-pdf:"+index)+pdfLink(paper)
-    :(!teamState.enabled||p.access_role==="owner")&&paper.role!=="example"?btn("Cari PDF terbuka","library-retrieve:"+index):"")
+    :editable?btn("Cari PDF terbuka","library-retrieve:"+index)+btn("Unggah PDF","library-upload:"+index):"")
     +remote+publicationLinks(paper)+'</div>';
+}
+document.addEventListener("change",event=>{
+  const box=event.target.closest?.("[data-manual-pdf]");
+  if(!box||!p)return;
+  const paper=p.papers[Number(box.dataset.manualPdf)];
+  if(!paper||!manualPdfEditable(paper))return;
+  const checked=box.checked;
+  run(async()=>{
+    p.methods.agentic??={};
+    const previous=p.methods.agentic.manualUpload;
+    p.methods.agentic.manualUpload={...(p.methods.agentic.manualUpload||{})};
+    if(checked){
+      p.methods.agentic.manualUpload[paper.id]={at:new Date().toISOString(),auto:false,manual:true,
+        status:"manual",detail:"Ditandai untuk diunggah manual."};
+    }else{
+      p.methods.agentic.manualUpload[paper.id]={at:new Date().toISOString(),dismissed:true};
+    }
+    try{
+      await save();
+      notify(checked?"Referensi ditandai perlu unggah PDF manual.":"Tanda unggah PDF manual dilepas.");
+      render();
+    }catch(error){
+      if(previous===undefined)delete p.methods.agentic.manualUpload;
+      else p.methods.agentic.manualUpload=previous;
+      box.checked=!checked;
+      throw error;
+    }
+  },box);
+});
+function manualPdfForm(paper){
+  modal("Unggah PDF manual",'<form id="manual-pdf-form" class="stack"><div><strong>'+esc(paper.title)+'</strong>'
+    +'<p class="muted">Berkas dipasang langsung ke referensi ini. Litreva memeriksa teks dan DOI PDF sebelum menyimpannya.</p></div>'
+    +'<label>Berkas PDF<input type="file" id="manual-pdf-file" accept=".pdf,application/pdf" required></label>'
+    +'<p class="muted thin">Maksimal 30 MB. Gunakan salinan berteks atau hasil OCR.</p>'
+    +'<div class="actions"><button class="primary" type="submit">Unggah dan ekstrak teks</button></div>'
+    +'<p role="status" id="manual-pdf-status"></p></form>');
+  const form=$("#manual-pdf-form");
+  form.onsubmit=event=>{
+    event.preventDefault();
+    run(async()=>{
+      const file=$("#manual-pdf-file").files[0];
+      if(!file)throw Error("Pilih berkas PDF.");
+      if(file.size>30*1024*1024)throw Error("Batas ukuran berkas adalah 30 MB.");
+      const status=$("#manual-pdf-status");
+      if(status)status.textContent="Membaca dan mengekstrak PDF…";
+      const data=await new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(String(reader.result).split(",")[1]||"");
+        reader.onerror=()=>reject(Error("Berkas tidak dapat dibaca."));
+        reader.readAsDataURL(file);
+      });
+      if(pending)await save();
+      p=await json("/api/upload-pdf",payload({paper_id:paper.id,filename:file.name,file:data}));
+      render();
+      dialog.close();
+      notify("PDF manual terpasang dan teks lengkap diekstrak.");
+    },event.submitter);
+  };
 }
 async function openLibraryPdf(paper){
   const ask=paper.role!=="example"&&!paper.excluded&&!p.official_exclusions?.includes(paper.id)
@@ -53,7 +140,7 @@ async function toolsForm() {
         return;
       }
       const enabled=project.methods.tools || Object.keys(labels);
-      options.innerHTML='<form class="stack">'+Object.entries(labels).filter(([k])=>k!=="home"&&k!=="overview").map(([k,l])=>
+      options.innerHTML='<form class="stack">'+Object.entries(labels).filter(([k])=>k!=="home"&&k!=="overview"&&k!=="advice").map(([k,l])=>
         '<label class="checkline"><input type="checkbox" name="active-tool" value="'+k+'" '+(enabled.includes(k)?"checked":"")+'> '+esc(l)+'</label>').join("")
         +'<div><button class="primary">Simpan pilihan</button></div></form>';
       options.querySelector("form").onsubmit=event=>{
@@ -971,15 +1058,19 @@ async function startAgentOverride(options, resume=null){
           p=updated;
           const result=p.methods.agentic.retrieval[paper.id];
           overrideLog("retrieval."+result.status,paper.title,result.detail);
+          if(typeof manualPdfRecord==="function"&&manualPdfRecord(paper))
+            overrideLog("retrieval.manual_upload_required",paper.title,"Ditandai otomatis: perlu unggah PDF manual di Pustaka.");
           retrievalFailures=["retry","blocked_by_source"].includes(result.status)?retrievalFailures+1:0;
           if(retrievalFailures>=3){
-            block("library","Pengambilan teks lengkap gagal berulang kali",result.detail+" Gangguan sumber tidak ditandai sebagai tidak diperoleh. Coba lagi atau unggah PDF.");
+            block("library","Pengambilan teks lengkap gagal berulang kali",result.detail+" Gangguan sumber tidak ditandai sebagai tidak diperoleh. Laporan ditandai otomatis perlu unggah PDF manual di Pustaka. Coba lagi atau unggah PDF.");
             return;
           }
         }
         const problems=missing.filter(paper=>["retry","blocked_by_source"].includes(p.methods.agentic.retrieval?.[paper.id]?.status));
         if(problems.length){
-          block("library","Kegagalan sumber perlu diperiksa",problems.map(paper=>paper.title+" · "+p.methods.agentic.retrieval[paper.id].detail).join("; "));
+          const flagged=problems.filter(paper=>typeof manualPdfRecord==="function"&&manualPdfRecord(paper)).length;
+          block("library","Kegagalan sumber perlu diperiksa",problems.map(paper=>paper.title+" · "+p.methods.agentic.retrieval[paper.id].detail).join("; ")
+            +(flagged?" · "+flagged+" laporan ditandai otomatis perlu unggah PDF manual di Pustaka.":""));
           return;
         }
         await refreshTeamDecisions();
@@ -999,10 +1090,13 @@ async function startAgentOverride(options, resume=null){
             "Buka Pustaka untuk mengisi tahun");
           return;
         }
-        const missing=evidencePapers().some(paper=>screeningDecision(paper,"abstract").vote==="include"&&
+        const stillMissing=evidencePapers().filter(paper=>screeningDecision(paper,"abstract").vote==="include"&&
           !screeningDecision(paper,"full").vote&&!paper.pages?.some(Boolean));
+        const missing=stillMissing.length>0;
+        const flaggedMissing=stillMissing.filter(paper=>typeof manualPdfRecord==="function"&&manualPdfRecord(paper)).length;
         block(missing?"library":"screening",missing?"Teks lengkap masih tertunda":"Sebagian laporan perlu ditinjau",
-          missing?flow.awaitingFull+" laporan masih menunggu. Coba lagi, unggah PDF, atau lanjutkan dengan menandai laporan yang sudah dicari sebagai tidak diperoleh.":
+          missing?flow.awaitingFull+" laporan masih menunggu. Coba lagi, unggah PDF, atau lanjutkan dengan menandai laporan yang sudah dicari sebagai tidak diperoleh."
+            +(flaggedMissing?" "+flaggedMissing+" laporan ditandai otomatis perlu unggah PDF manual di Pustaka.":""):
           flow.awaitingFull+" laporan belum memiliki keputusan kelayakan.",
           missing?"Buka Pustaka untuk melengkapi PDF":"Buka Seleksi studi");
         continueAvailable.hidden=!missing;

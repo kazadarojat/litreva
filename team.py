@@ -321,7 +321,9 @@ class Team:
             for paper, stage in keys:
                 if user:
                     ballot = self._ballot(c, project_id, paper, stage, user)
-                    if ballot["final"] not in ("pending","conflict"):
+                    if ballot["final"] in ("pending","conflict"):
+                        result.setdefault(paper,{})[stage] = {"status":ballot["final"],"count":ballot["count"]}
+                    else:
                         resolution = ballot["resolution"]
                         result.setdefault(paper,{})[stage] = {
                             "vote":ballot["final"],

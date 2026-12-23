@@ -284,10 +284,16 @@ class Run:
                     if key in parsed:
                         paper[key] = parsed[key]
                 (agent.get("unavailable") or {}).pop(ident, None)
+                library.clear_manual_pdf(agent, ident)
             elif self.settings["finalizeUnretrieved"] and status["status"] == "needs_access":
                 agent.setdefault("unavailable", {})[ident] = now()
+                library.clear_manual_pdf(agent, ident)
             else:
                 (agent.get("unavailable") or {}).pop(ident, None)
+                if status.get("status") in library.MANUAL_PDF_STATUSES:
+                    library.mark_manual_pdf(agent, ident, status, now())
+                else:
+                    library.clear_manual_pdf(agent, ident)
         self.env.update(change, [(ident, raw)] if parsed else [])
 
     def screen_full_texts(self):
@@ -308,8 +314,9 @@ class Run:
             return
         missing = [p for p in pending if not any(p.get("pages") or [])]
         if missing:
-            raise Blocked("upload", f"{len(missing)} laporan belum punya teks lengkap. Unggah PDF di Pustaka, atau centang "
-                          "tandai tidak diperoleh, lalu lanjutkan.", [p["title"] for p in missing[:100]])
+            raise Blocked("upload", f"{len(missing)} laporan belum punya teks lengkap. Unggah PDF di Pustaka pada laporan "
+                          "yang ditandai perlu unggah manual, atau centang tandai tidak diperoleh, lalu lanjutkan.",
+                          [p["title"] for p in missing[:100]])
         raise Blocked("eligibility", f"{len(pending)} laporan memerlukan keputusan Anda. Periksa di Seleksi studi "
                       "(dan tahun publikasi di Pustaka), lalu lanjutkan. " + self.last_error,
                       [p["title"] for p in pending[:100]])
