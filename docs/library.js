@@ -742,14 +742,18 @@ function renderProjectLibrary(){
   if(libState.selected&&!ids.has(libState.selected)){libState.selected=null;libState.tab="info";}
   if(!libState.selected&&(p.papers||[]).length){libState.selected=p.papers[0].id;libState.tab="info";}
   const writable=libWritable();
+  const exportMenu='<details class="lib-menu"><summary class="btn">Ekspor</summary><div class="lib-menu-pop" role="menu">'
+    +btn("Ekspor RIS","export:ris")+btn("Ekspor BibTeX","export:bibtex")+btn("Ekspor CSL","export:csl")+'</div></details>';
+  const toolMenu=writable?'<details class="lib-menu"><summary class="btn">Lainnya</summary><div class="lib-menu-pop" role="menu">'
+    +btn("Impor Zotero atau Mendeley","library-connector")
+    +'<button type="button" class="btn" data-lib-action="integrity-all">Periksa integritas</button>'
+    +btn("Duplikat","duplicates")+'</div></details>':"";
   const actions=(writable?btn("Impor referensi","import","primary")
       +'<button type="button" class="btn" data-lib-action="new-paper">Tambah manual</button>'
       +'<button type="button" class="btn" data-lib-action="manage-collections">Koleksi</button>'
-      +'<button type="button" class="btn" data-lib-action="manage-tags">Tag</button>'
-      +btn("Impor Zotero atau Mendeley","library-connector"):"")
+      +'<button type="button" class="btn" data-lib-action="manage-tags">Tag</button>':"")
     +'<button type="button" class="btn" data-lib-action="cite-all">Sitasi / bibliografi</button>'
-    +btn("Ekspor RIS","export:ris")+btn("Ekspor BibTeX","export:bibtex")+btn("Ekspor CSL","export:csl")
-    +(writable?'<button type="button" class="btn" data-lib-action="integrity-all">Periksa integritas</button>'+btn("Duplikat","duplicates"):"");
+    +exportMenu+toolMenu;
   root.innerHTML=heading("Pustaka","Kelola referensi, koleksi, tag, catatan, anotasi, dan sitasi proyek.",actions)
     +'<div class="lib-shell">'
       +'<aside class="lib-side" id="lib-side" aria-label="Navigasi pustaka"></aside>'
@@ -765,6 +769,15 @@ function renderProjectLibrary(){
   libPaintToolbar();
   libPaintList();
   libPaintInspector();
+  root.querySelectorAll(".lib-menu").forEach(menu=>{
+    menu.addEventListener("click",event=>{
+      if(event.target.closest("[data-a],[data-lib-action]"))menu.removeAttribute("open");
+    });
+    menu.addEventListener("toggle",()=>{
+      if(!menu.open)return;
+      root.querySelectorAll(".lib-menu[open]").forEach(other=>{if(other!==menu)other.removeAttribute("open");});
+    });
+  });
 }
 
 /* ---------- Metadata, notes, annotations, relations ---------- */

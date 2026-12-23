@@ -118,7 +118,17 @@
 }
 
 #workspace { max-width: var(--workspace-width); }
-aside { background: var(--sidebar); }
+#sidebar { background: var(--sidebar); }
+.slash { color: var(--muted); }
+.model-chip {
+  background: var(--surface);
+  border-color: var(--control);
+  color: var(--muted);
+  gap: 6px;
+}
+.model-chip b { color: var(--ink); font-weight: 650; }
+.model-chip.off i { background: var(--warning); }
+.model-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #sidebar { scrollbar-width: none; }
 .brand {
   gap:var(--space-2);margin:0 0 var(--space-5);padding-inline:var(--space-3);
@@ -226,4 +236,9 @@ input, textarea, select, .lm .lm-field :is(input,textarea,select), .la :is(input
 @media (max-width: 760px) {
   :root[data-density="standard"] { --panel-pad: var(--space-3); }
   .heading h1 { font-size: 2.0625rem; }
+  main > header { gap: 8px; padding-inline: 14px; }
+  main > header > span:first-of-type,
+  main > header > .slash { display: none; }
+  #model-chip { flex: 0 1 auto; min-width: 0; max-width: none; padding: 4px 10px; font-size: .75rem; }
+  .workspace-menu-anchor { flex: none; }
 }

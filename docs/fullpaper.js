@@ -4,6 +4,7 @@ let fpState=null;
 let fpAutosaveTimer=null;
 let fpCheckTimer=null;
 let fpChromeObserver=null;
+let fpResizeBound=false;
 let fpSelectionFrame=null;
 
 const FP_VIEW_KEY="litrevaFullpaperView";
@@ -385,25 +386,28 @@ function fpChromeHtml(front,editable){
   const zoomOptions=FP_ZOOMS.map(value=>'<option value="'+value+'"'+(Number(viewPrefs.zoom)===value?" selected":"")+'>'
     +value+'%</option>').join("");
   const toolbar='<div class="fp-toolbar" role="toolbar" aria-label="Pemformatan fullpaper">'
-    +'<div class="fp-tool-group">'+tool("edit.undo")+tool("edit.redo")+tool("edit.find")+tool("edit.commands")+'</div>'
-    +'<span class="fp-tool-sep" aria-hidden="true"></span>'
-    +'<div class="fp-tool-group fp-tool-selects">'
-      +'<select id="fp-style-select" class="fp-select" aria-label="Gaya paragraf"'+(editable?"":" disabled")+'>'+styleOptions+'</select>'
-      +'<select id="fp-font-select" class="fp-select fp-select-font" aria-label="Jenis huruf">'+fontOptions+'</select>'
-      +'<select id="fp-spacing-select" class="fp-select fp-select-spacing" aria-label="Spasi baris">'+spacingOptions+'</select>'
-      +'<select id="fp-zoom-select" class="fp-select fp-select-zoom" aria-label="Zoom tampilan">'+zoomOptions+'</select>'
+    +'<div class="fp-tool-row">'
+      +'<div class="fp-tool-group">'+tool("edit.undo")+tool("edit.redo")+tool("edit.find")+tool("edit.commands")+'</div>'
+      +'<span class="fp-tool-sep" aria-hidden="true"></span>'
+      +'<div class="fp-tool-group fp-tool-selects">'
+        +'<select id="fp-style-select" class="fp-select" aria-label="Gaya paragraf"'+(editable?"":" disabled")+'>'+styleOptions+'</select>'
+        +'<select id="fp-font-select" class="fp-select fp-select-font" aria-label="Jenis huruf">'+fontOptions+'</select>'
+        +'<select id="fp-spacing-select" class="fp-select fp-select-spacing" aria-label="Spasi baris">'+spacingOptions+'</select>'
+        +'<select id="fp-zoom-select" class="fp-select fp-select-zoom" aria-label="Zoom tampilan">'+zoomOptions+'</select>'
+      +'</div>'
+      +'<span class="fp-tool-sep" aria-hidden="true"></span>'
+      +'<div class="fp-tool-group">'+tool("format.bold")+tool("format.italic")+tool("format.underline")+tool("format.strike")+tool("format.superscript")+tool("format.subscript")+tool("format.highlight")+'</div>'
     +'</div>'
-    +'<span class="fp-tool-sep" aria-hidden="true"></span>'
-    +'<div class="fp-tool-group">'+tool("format.bold")+tool("format.italic")+tool("format.underline")+tool("format.strike")+tool("format.superscript")+tool("format.subscript")+tool("format.highlight")+'</div>'
-    +'<span class="fp-tool-sep" aria-hidden="true"></span>'
-    +'<div class="fp-tool-group">'+tool("format.bullet")+tool("format.numbered")+tool("format.indent")+tool("format.outdent")+tool("format.quote")+tool("format.clear")+'</div>'
-    +'<span class="fp-tool-sep" aria-hidden="true"></span>'
-    +'<div class="fp-tool-group">'+tool("format.alignLeft")+tool("format.alignCenter")+tool("format.alignRight")+tool("format.alignJustify")+'</div>'
-    +'<span class="fp-tool-sep" aria-hidden="true"></span>'
-    +'<div class="fp-tool-group">'+tool("insert.citation")+tool("insert.quote")+tool("ai.section")+'</div>'
-    +'<span class="fp-tool-spacer"></span>'
-    +'<div class="fp-tool-group">'+tool("view.nav")+tool("view.sidebar")+tool("view.focus")+tool("view.zen")+'</div>'
-    +(editable?'':'<span class="fp-readonly-note">Mode baca</span>')
+    +'<div class="fp-tool-row">'
+      +'<div class="fp-tool-group">'+tool("format.bullet")+tool("format.numbered")+tool("format.indent")+tool("format.outdent")+tool("format.quote")+tool("format.clear")+'</div>'
+      +'<span class="fp-tool-sep" aria-hidden="true"></span>'
+      +'<div class="fp-tool-group">'+tool("format.alignLeft")+tool("format.alignCenter")+tool("format.alignRight")+tool("format.alignJustify")+'</div>'
+      +'<span class="fp-tool-sep" aria-hidden="true"></span>'
+      +'<div class="fp-tool-group">'+tool("insert.citation")+tool("insert.quote")+tool("ai.section")+'</div>'
+      +'<span class="fp-tool-spacer"></span>'
+      +'<div class="fp-tool-group">'+tool("view.nav")+tool("view.sidebar")+tool("view.focus")+tool("view.zen")+'</div>'
+      +(editable?'':'<span class="fp-readonly-note">Mode baca</span>')
+    +'</div>'
     +'</div>';
   const actions=(editable?fpCommandTextButton("file.save",true):"")+fpCommandTextButton("file.exportDocx")
     +fpCommandTextButton("file.exportPdf");
@@ -442,8 +446,10 @@ function fpMetaField(key,label,value,editable){
   const readOnly=editable?"":" readonly";
   const placeholder=key==="authors"?"Nama penulis":key==="affiliation"?"Afiliasi":key==="keywords"?"Kata kunci, pisahkan dengan titik koma":"Judul artikel";
   const maxLength=key==="title"?240:key==="keywords"?600:3000;
-  return '<input class="'+(key==="title"?"fp-title":"fp-meta-input")+'" data-fp-meta="'+key+'" aria-label="'+esc(label)
-    +'" maxlength="'+maxLength+'" value="'+esc(value)+'"'+readOnly+' placeholder="'+placeholder+'">';
+  const attributes='data-fp-meta="'+key+'" aria-label="'+esc(label)+'" maxlength="'+maxLength+'"'+readOnly
+    +' placeholder="'+placeholder+'"';
+  if(key==="title")return '<textarea class="fp-title" rows="1" '+attributes+'>'+esc(value)+'</textarea>';
+  return '<input class="fp-meta-input" '+attributes+' value="'+esc(value)+'">';
 }
 function renderFullpaper(){
   const editable=fpEditable();
@@ -529,11 +535,19 @@ function fpApplyView(){
   }
   fpUpdateFormatState();
   fpSyncChromeHeight();
+  fpFitTitle();
 }
 function fpSyncChromeHeight(){
   const shell=$("#fp-shell"),chrome=$("#fp-chrome");
   if(!shell||!chrome)return;
   shell.style.setProperty("--fp-chrome-h",Math.ceil(chrome.getBoundingClientRect().height+16)+"px");
+}
+function fpFitTitle(element){
+  const title=element||document.querySelector(".fp-title");
+  if(!title)return;
+  title.style.height="auto";
+  const border=title.offsetHeight-title.clientHeight;
+  title.style.height=Math.ceil(title.scrollHeight+border)+"px";
 }
 function fpBlocksHtml(){
   const editable=fpState.editable;
@@ -734,9 +748,13 @@ function fpBindShell(){
   });
   if(fpChromeObserver)fpChromeObserver.disconnect();
   if(window.ResizeObserver){
-    fpChromeObserver=new ResizeObserver(()=>fpSyncChromeHeight());
+    fpChromeObserver=new ResizeObserver(()=>{fpSyncChromeHeight();fpFitTitle();});
     const chrome=$("#fp-chrome");
     if(chrome)fpChromeObserver.observe(chrome);
+  }
+  if(!fpResizeBound){
+    fpResizeBound=true;
+    window.addEventListener("resize",()=>fpFitTitle());
   }
 }
 function fpShellClick(event){
@@ -1209,6 +1227,7 @@ function fpMetaInput(element){
   if(key==="title"){
     const name=$("#fp-doc-name");
     if(name)name.textContent=element.value||p.name||"Artikel";
+    fpFitTitle(element);
   }
   fpState.version++;
   pending=true;

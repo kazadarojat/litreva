@@ -159,8 +159,8 @@ function updateModelChip(){
   const chip=$("#model-chip");
   if(!chip||!catalog)return;
   chip.classList.toggle("off",!catalog.ai);
-  chip.innerHTML=catalog.ai?'<i></i>Model AI: <b>'+esc(catalog.model||"—")+'</b> · '+esc(catalog.provider)
-    :'<i></i>Model AI: <b>belum aktif</b>';
+  chip.innerHTML=catalog.ai?'<i></i><span class="model-chip-text">Model AI: <b>'+esc(catalog.model||"—")+'</b> · '+esc(catalog.provider)+'</span>'
+    :'<i></i><span class="model-chip-text">Model AI: <b>belum aktif</b></span>';
   chip.onclick=()=>providerForm();
 }
 function renderHome(){
