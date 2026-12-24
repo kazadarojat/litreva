@@ -6,8 +6,8 @@ volume, issue, pages and DOI formatting.
 """
 import re
 
-STYLES = ("existing", "apa", "vancouver", "harvard", "ieee")
-AUTHOR_DATE = {"apa", "harvard"}
+STYLES = ("existing", "apa", "vancouver", "harvard", "ieee", "mla", "chicago")
+AUTHOR_DATE = {"apa", "harvard", "chicago"}
 NUMERIC = {"existing", "vancouver", "ieee"}
 
 
@@ -34,40 +34,75 @@ def names(paper):
             for value in (part.strip() for part in str(paper.get("authors") or "").split(";")) if value]
 
 
-def short_author(paper):
+def short_author(paper, style="apa"):
     others = [entry.get("family") or entry.get("literal") or "" for entry in names(paper)]
     others = [name for name in others if name]
     if not others:
         return _clean(paper.get("title")) or "—"
     if len(others) == 2:
-        return " & ".join(others)
+        return (" and " if style in ("mla", "chicago") else " & ").join(others)
     return others[0] + (" et al." if len(others) > 2 else "")
 
 
-def _author_text(author, style):
+def _author_text(author, style, first=False):
     if not author.get("family"):
         return author.get("literal") or "—"
-    initials = [part[0] for part in re.findall(r"[^\W\d_]+", author.get("given") or "")]
+    given = _clean(author.get("given"))
+    initials = [part[0] for part in re.findall(r"[^\W\d_]+", given)]
     if style == "apa":
         return author["family"] + (", " + " ".join(part + "." for part in initials) if initials else "")
     if style == "harvard":
         return author["family"] + (", " + "".join(part + "." for part in initials) if initials else "")
     if style == "ieee":
         return " ".join([part + "." for part in initials] + [author["family"]])
+    if style in ("mla", "chicago"):
+        if first:
+            return author["family"] + (", " + given if given else "")
+        return (given + " " + author["family"]).strip()
     return author["family"] + (" " + "".join(initials) if initials else "")
+
+
+def _mla_authors(people):
+    if len(people) > 2:
+        return people[0] + ", et al."
+    if len(people) == 2:
+        return people[0] + ", and " + people[1]
+    return people[0] if people else ""
+
+
+def _chicago_authors(people):
+    if len(people) > 10:
+        return ", ".join(people[:7]) + ", et al."
+    if len(people) == 2:
+        return people[0] + ", and " + people[1]
+    if len(people) > 2:
+        return ", ".join(people[:-1]) + ", and " + people[-1]
+    return people[0] if people else ""
+
+
+def _authors_lead(show):
+    if not show:
+        return ""
+    return show + (" " if show.endswith(".") else ". ")
+
+
+def _title_sentence(title):
+    if not title:
+        return ""
+    return title[:-1] + "?" if title.endswith("?") else title[:-1] + "!" if title.endswith("!") else title + "."
 
 
 def _labels(papers, style):
     """Author-year labels with a/b suffixes when the same author and year repeat."""
     if style not in AUTHOR_DATE:
         return {}
-    entries = sorted(papers, key=lambda paper: (short_author(paper).casefold(), _year(paper.get("year")) or "",
+    entries = sorted(papers, key=lambda paper: (short_author(paper, style).casefold(), _year(paper.get("year")) or "",
                                                 _clean(paper.get("title")).casefold(), paper["id"]))
     counts, result, seen = {}, {}, {}
     def base_year(paper):
         return _year(paper.get("year")) or "n.d."
     def key(paper):
-        return (short_author(paper).casefold(), base_year(paper))
+        return (short_author(paper, style).casefold(), base_year(paper))
     for paper in entries:
         counts[key(paper)] = counts.get(key(paper), 0) + 1
     for paper in entries:
@@ -84,7 +119,7 @@ def _labels(papers, style):
                 if value < 0:
                     break
             year += letters
-        result[paper["id"]] = {"short": short_author(paper), "year": year}
+        result[paper["id"]] = {"short": short_author(paper, style), "year": year}
     return result
 
 
@@ -105,9 +140,19 @@ def in_text(papers, style="apa", numbered=None):
         labels = _labels(papers, style)
         ordered = sorted(papers, key=lambda paper: (labels[paper["id"]]["short"].casefold(),
                                                    labels[paper["id"]]["year"].casefold(), paper["id"]))
-        return "(" + "; ".join(f"{labels[paper['id']]['short']}, {labels[paper['id']]['year']}" for paper in ordered) + ")"
+        separator = " " if style == "chicago" else ", "
+        return "(" + "; ".join(f"{labels[paper['id']]['short']}{separator}{labels[paper['id']]['year']}"
+                               for paper in ordered) + ")"
+    if style == "mla":
+        ordered = sorted(papers, key=lambda paper: (short_author(paper, "mla").casefold(),
+                                                   _clean(paper.get("title")).casefold(), paper["id"]))
+        return "(" + "; ".join(short_author(paper, "mla") for paper in ordered) + ")"
     numbers = _numbered(papers, numbered)
     return "[" + ", ".join(str(numbers[paper["id"]]) for paper in papers) + "]"
+
+
+def _locator(paper, doi):
+    return f"https://doi.org/{doi}" if doi else (_clean(paper.get("url")) if _clean(paper.get("url")).startswith("http") else "")
 
 
 def reference_entry(paper, style="apa", index=1, year_override=None):
@@ -117,7 +162,32 @@ def reference_entry(paper, style="apa", index=1, year_override=None):
     journal = _clean(paper.get("journal"))
     volume, issue, pages = (_clean(paper.get(field)) for field in ("volume", "issue", "pagination"))
     doi = _doi(paper.get("doi"))
-    people = [_author_text(author, style) for author in authors]
+    locator = _locator(paper, doi)
+    people = [_author_text(author, style, position == 0) for position, author in enumerate(authors)]
+    if style == "mla":
+        show = _mla_authors(people)
+        text = _authors_lead(show)
+        if journal:
+            text += f"“{_title_sentence(title)}” "
+            text += journal
+            details = [f"vol. {volume}" if volume else "", f"no. {issue}" if issue else "", year,
+                       f"pp. {pages}" if pages else ""]
+            text += ", " + ", ".join(part for part in details if part) + "."
+        else:
+            text += f"{_title_sentence(title)}"
+        text += f" {locator}." if locator else ""
+        return text.strip()
+    if style == "chicago":
+        show = _chicago_authors(people)
+        text = _authors_lead(show) + f"{year}. "
+        if journal:
+            text += f"“{_title_sentence(title)}” {journal}"
+            text += (f" {volume}" if volume else "") + (f" ({issue})" if issue else "")
+            text += (f": {pages}" if pages else "") + "."
+        else:
+            text += f"{_title_sentence(title)}"
+        text += f" {locator}." if locator else ""
+        return text.strip()
     if style == "apa":
         if len(people) > 20:
             show = ", ".join(people[:19]) + ", … " + people[-1]
@@ -171,6 +241,10 @@ def bibliography_entries(papers, style="apa", numbered=None):
         labels = _labels(papers, style)
         ordered = sorted(papers, key=lambda paper: (labels[paper["id"]]["short"].casefold(),
                                                    labels[paper["id"]]["year"].casefold(),
+                                                   _clean(paper.get("title")).casefold(), paper["id"]))
+    elif style == "mla":
+        labels = {}
+        ordered = sorted(papers, key=lambda paper: (short_author(paper, "mla").casefold(),
                                                    _clean(paper.get("title")).casefold(), paper["id"]))
     else:
         labels = {}

@@ -18,10 +18,12 @@ const LIB_SORTS=[["added","Urutan pustaka"],["title","Judul"],["author","Penulis
   ["journal","Jurnal"],["rating","Rating"],["reading","Status baca"]];
 const LIB_FILTER_DEFAULTS={titleAuthor:"",journal:"",yearFrom:"",yearTo:"",tag:"",kind:"",reading:"","minRating":"",
   integrity:"",hasPdf:"",hasNotes:"",hasAnnotations:"",favorite:false,manualPdf:false,collection:""};
-const LIB_STYLES=[["existing","Litreva (gaya bawaan)"],["apa","APA 7"],["vancouver","Vancouver"],["harvard","Harvard"],["ieee","IEEE"]];
+const LIB_STYLES=[["existing","Litreva (gaya bawaan)"],["apa","APA 7"],["vancouver","Vancouver"],["harvard","Harvard"],["ieee","IEEE"],["mla","MLA 9"],["chicago","Chicago (author-date)"]];
+const LIB_CITATION_STANCES={supporting:"Mendukung",contrasting:"Bertentangan",mentioning:"Menyebut"};
 
 const libState={projectId:null,selected:null,checked:new Set(),view:{kind:"all",value:""},query:"",scope:"metadata",
-  filters:{...LIB_FILTER_DEFAULTS},sort:"added",dir:1,advanced:false,tab:"info",citeStyle:null};
+  filters:{...LIB_FILTER_DEFAULTS},sort:"added",dir:1,advanced:false,tab:"info",citeStyle:null,
+  citationFilter:"all",citationTemp:{}};
 
 function libColor(key){return LIB_COLORS.find(item=>item.key===key)||null;}
 function libColorOptions(selected,emptyLabel="Tanpa label"){
@@ -142,7 +144,8 @@ function libResetIfNeeded(){
   if(!p)return;
   if(libState.projectId===p.id)return;
   Object.assign(libState,{projectId:p.id,selected:null,checked:new Set(),view:{kind:"all",value:""},query:"",
-    scope:"metadata",filters:{...LIB_FILTER_DEFAULTS},sort:"added",dir:1,advanced:false,tab:"info"});
+    scope:"metadata",filters:{...LIB_FILTER_DEFAULTS},sort:"added",dir:1,advanced:false,tab:"info",
+    citationFilter:"all",citationTemp:{}});
 }
 function libCleanFilters(filters){
   const out={};
@@ -622,6 +625,119 @@ function libUsageTabHtml(paper){
       :'<p class="muted thin">Tidak ada tanda integritas pada referensi ini.</p>')
     +'</div>';
 }
+function libCitationData(paper){
+  if(!paper)return null;
+  return libState.citationTemp?.[paper.id]||p?.methods?.citationStatements?.[paper.id]||null;
+}
+function libCitationStance(statement){
+  if(statement?.override&&Object.hasOwn(LIB_CITATION_STANCES,statement.override))return statement.override;
+  return Object.hasOwn(LIB_CITATION_STANCES,statement?.stance)?statement.stance:"mentioning";
+}
+function libCitationSummary(statements){
+  const counts={supporting:0,contrasting:0,mentioning:0,overrides:0};
+  const works=new Set();
+  for(const statement of statements||[]){
+    counts[libCitationStance(statement)]+=1;
+    if(statement?.override&&Object.hasOwn(LIB_CITATION_STANCES,statement.override))counts.overrides+=1;
+    const work=statement?.citing_id||statement?.citing_title;
+    if(work)works.add(work);
+  }
+  return {...counts,total:(statements||[]).length,citing_works:works.size};
+}
+async function libStoreCitation(paper,result){
+  if(!libWritable()){
+    libState.citationTemp=libState.citationTemp||{};
+    libState.citationTemp[paper.id]=result;
+    return;
+  }
+  if(libState.citationTemp)delete libState.citationTemp[paper.id];
+  p.methods=p.methods||{};
+  const map=p.methods.citationStatements&&typeof p.methods.citationStatements==="object"?p.methods.citationStatements:{};
+  const had=Object.hasOwn(map,paper.id);
+  const backup=had?JSON.stringify(map[paper.id]):null;
+  p.methods.citationStatements=map;
+  map[paper.id]=result;
+  try{await save();}
+  catch(error){
+    if(had)map[paper.id]=JSON.parse(backup);else delete map[paper.id];
+    throw error;
+  }
+}
+function libCitationCardHtml(paper,statement,index,writable){
+  const effective=libCitationStance(statement);
+  const override=statement.override&&Object.hasOwn(LIB_CITATION_STANCES,statement.override)?statement.override:"";
+  const classification=statement.classification==="ai"?"AI":"Heuristik";
+  const meta=[statement.citing_authors,statement.citing_year,statement.venue].filter(Boolean).join(" · ");
+  const links=[];
+  if(statement.doi)links.push('<a class="btn mini" target="_blank" rel="noopener noreferrer" href="https://doi.org/'+encodeURIComponent(statement.doi)+'">DOI</a>');
+  if(/^https?:\/\//i.test(String(statement.url||"")))links.push('<a class="btn mini" target="_blank" rel="noopener noreferrer" href="'+esc(statement.url)+'">Sumber</a>');
+  const intents=(statement.intents||[]).map(intent=>({background:"Latar",methodology:"Metode",result:"Hasil"}[intent]||intent));
+  const options='<option value="">Ikuti draft ('+(LIB_CITATION_STANCES[statement.stance]||"Menyebut")+')</option>'
+    +Object.entries(LIB_CITATION_STANCES).map(([key,label])=>
+      '<option value="'+esc(key)+'"'+(override===key?" selected":"")+'>'+esc(label)+'</option>').join("");
+  return '<article class="lib-cite-stmt">'
+    +'<div class="lib-cite-stmt-head"><span class="lib-pill lib-stance-'+effective+'">'+LIB_CITATION_STANCES[effective]+'</span>'
+      +(override?'<span class="lib-pill lib-stance-manual">Tinjauan reviewer</span>':'<span class="lib-pill">'+classification+'</span>')
+      +(statement.influential?'<span class="lib-pill">Berpengaruh</span>':"")
+      +intents.map(intent=>'<span class="lib-pill">'+esc(intent)+'</span>').join("")
+    +'</div>'
+    +'<blockquote class="lib-cite-context">'+esc(statement.context||"")+'</blockquote>'
+    +'<strong class="lib-cite-title">'+esc(statement.citing_title||"Tanpa judul")+'</strong>'
+    +(meta?'<small class="lib-cite-meta">'+esc(meta)+'</small>':"")
+    +'<div class="lib-cite-foot"><div class="actions">'+links.join("")+'</div>'
+      +(writable?'<div class="lib-cite-override"><label class="sr-only" for="lib-cite-ov-'+index+'">Stance menurut reviewer</label>'
+        +'<select id="lib-cite-ov-'+index+'" data-lib-cite-select="'+index+'">'+options+'</select>'
+        +'<button type="button" class="btn mini" data-lib-action="citation-override" data-lib-id="'+esc(paper.id)+'" data-lib-index="'+index+'">Simpan stance</button></div>':"")
+    +'</div></article>';
+}
+function libCitationsTabHtml(paper,writable){
+  const data=libCitationData(paper);
+  if(!data){
+    const hasIdentifier=!!paper.doi||/semanticscholar\.org\/paper\//i.test(String(paper.url||paper.article_url||""))
+      ||/^[0-9a-f]{40}$/i.test(String(paper.semantic_id||paper.s2_id||""));
+    return '<div class="lib-section"><h3><span>Sitasi pengutip</span></h3>'
+      +'<p class="muted thin">Ambil konteks sitasi dari Semantic Scholar untuk melihat bagaimana artikel lain mengutip referensi ini. Stance (mendukung, bertentangan, menyebut) adalah draft heuristik atau AI yang perlu ditinjau.</p>'
+      +'<div class="actions" style="margin-top:8px"><button type="button" class="btn mini" data-lib-action="citation-fetch" data-lib-id="'+esc(paper.id)+'">Ambil pernyataan sitasi</button></div>'
+      +(hasIdentifier?'':'<p class="muted thin" style="margin-top:8px">Referensi ini belum memiliki DOI atau tautan Semantic Scholar. Lengkapi metadata terlebih dahulu.</p>')
+      +'</div>';
+  }
+  const statements=Array.isArray(data.statements)?data.statements:[];
+  const summary=libCitationSummary(statements);
+  const filter=["all",...Object.keys(LIB_CITATION_STANCES)].includes(libState.citationFilter)?libState.citationFilter:"all";
+  const filtered=statements.map((statement,index)=>({statement,index}))
+    .filter(row=>filter==="all"||libCitationStance(row.statement)===filter);
+  const aiReady=!!(typeof catalog!=="undefined"&&catalog&&catalog.ai);
+  const summaryHtml='<div class="lib-citation-summary">'
+    +["supporting","contrasting","mentioning"].map(key=>
+      '<span class="lib-cite-summary-pill"><span class="lib-dot lib-dot-'+key+'"></span><strong>'+summary[key]
+      +'</strong> '+LIB_CITATION_STANCES[key]+'</span>').join("")
+    +'<span class="lib-cite-summary-pill"><strong>'+summary.total+'</strong> pernyataan</span>'
+    +'<span class="lib-cite-summary-pill"><strong>'+summary.citing_works+'</strong> artikel pengutip</span>'
+    +(summary.overrides?'<span class="lib-cite-summary-pill"><strong>'+summary.overrides+'</strong> ditinjau reviewer</span>':"")
+    +'</div>';
+  const meta=[data.source||"Semantic Scholar",data.identifier,data.fetched_at?libFormatDate(data.fetched_at):"",
+    data.mode==="ai"?"mode AI":"mode heuristik",data.truncated?"daftar dipotong":""].filter(Boolean).join(" · ");
+  return '<div class="lib-section"><h3><span>Ringkasan sitasi</span><span class="lib-section-tools">'
+    +(statements.length?'<button type="button" class="btn mini" data-lib-action="citation-export" data-lib-id="'+esc(paper.id)+'">Unduh JSON</button>':"")
+    +'<button type="button" class="btn mini" data-lib-action="citation-fetch" data-lib-id="'+esc(paper.id)+'">Perbarui</button>'
+    +(statements.length?'<button type="button" class="btn mini" data-lib-action="citation-ai" data-lib-id="'+esc(paper.id)+'"'+(aiReady?"":" disabled title=\"Penyedia AI belum aktif\"")+'>Klasifikasi ulang dengan AI</button>':"")
+    +'</span></h3>'
+    +summaryHtml
+    +'<p class="muted thin">'+esc(meta)+'</p>'
+    +(data.status==="no_contexts"?'<div class="lib-empty"><strong>Belum ada cuplikan sitasi</strong><p>'+esc(data.note||"Semantic Scholar tidak menyediakan konteks untuk artikel ini.")+'</p></div>':"")
+    +(data.status==="no_contexts"&&(data.returned_works||data.without_context)?'<p class="muted thin">Ditemukan '+esc(String(data.returned_works||0))+' artikel pengutip; '+esc(String(data.without_context||0))+' tanpa cuplikan teks.</p>':"")
+    +'<p class="muted thin">Klasifikasi stance adalah draft otomatis (heuristik lokal atau AI dengan persetujuan), bukan data terkurasi seperti Scite. Periksa konteks sumber sebelum mengutip.</p>'
+    +'</div>'
+    +(statements.length?'<div class="lib-section"><h3><span>Konteks sitasi ('+filtered.length+' dari '+statements.length+')</span>'
+      +'<span class="lib-section-tools"><label class="sr-only" for="lib-citation-filter">Filter stance</label><select id="lib-citation-filter">'
+      +'<option value="all"'+(filter==="all"?" selected":"")+'>Semua stance</option>'
+      +Object.entries(LIB_CITATION_STANCES).map(([key,label])=>
+        '<option value="'+esc(key)+'"'+(filter===key?" selected":"")+'>'+esc(label)+'</option>').join("")
+      +'</select></span></h3>'
+      +(filtered.map(row=>libCitationCardHtml(paper,row.statement,row.index,writable)).join("")
+        ||'<div class="lib-empty"><strong>Tidak ada pernyataan</strong><p>Ubah filter stance untuk melihat pernyataan lain.</p></div>')
+      +'</div>':"");
+}
 function libInfoTabHtml(paper,writable){
   const id=paper.id,index=p.papers.indexOf(paper);
   const kindOptions=Object.entries(LIB_KINDS);
@@ -698,6 +814,7 @@ function libPaintInspector(){
   const tabs=[
     ["info","Info",0],["notes","Catatan",libChildNotes(paper).length+(String(paper.notes||"").trim()?1:0)],
     ["annotations","Anotasi",libAnnotations(paper).length],["related","Terkait",(paper.related_ids||[]).length],
+    ["citations","Sitasi",(libCitationData(paper)?.statements||[]).length],
     ["usage","Penggunaan",libUsageCount(paper)]
   ];
   if(!tabs.some(([key])=>key===libState.tab))libState.tab="info";
@@ -705,6 +822,7 @@ function libPaintInspector(){
     :libState.tab==="notes"?libNotesTabHtml(paper,writable)
     :libState.tab==="annotations"?libAnnotationsTabHtml(paper,writable)
     :libState.tab==="related"?libRelatedTabHtml(paper,writable)
+    :libState.tab==="citations"?libCitationsTabHtml(paper,writable)
     :libUsageTabHtml(paper);
   host.innerHTML='<div class="lib-insp-head">'
     +'<div class="lib-insp-kicker">'+(color?'<span class="lib-dot" style="background:'+color.hex+'" title="'+esc(color.label)+'"></span>':"")
@@ -729,6 +847,11 @@ function libPaintInspector(){
     run(async()=>{
       await libSaveInfoForm(id,infoForm);
     },event.submitter);
+  };
+  const citationFilter=$("#lib-citation-filter");
+  if(citationFilter)citationFilter.onchange=()=>{
+    libState.citationFilter=citationFilter.value;
+    libPaintInspector();
   };
 }
 function renderProjectLibrary(){
@@ -1783,6 +1906,60 @@ async function libAction(op,arg,el){
         other.related_ids=(other.related_ids||[]).filter(otherId=>otherId!==paper.id);
       },"Relasi dilepas.");
       renderProjectLibrary();
+      return;
+    }
+    case "citation-fetch":{
+      if(!paper)throw Error("Referensi tidak ditemukan.");
+      const hasIdentifier=!!paper.doi||/semanticscholar\.org\/paper\//i.test(String(paper.url||paper.article_url||""))
+        ||/^[0-9a-f]{40}$/i.test(String(paper.semantic_id||paper.s2_id||""));
+      if(!hasIdentifier)throw Error("Referensi belum memiliki DOI atau tautan Semantic Scholar. Lengkapi metadata terlebih dahulu.");
+      if(pending)await save();
+      const result=await json("/api/citation-statements",payload({paper_id:paper.id}));
+      result.statements=Array.isArray(result.statements)?result.statements:[];
+      result.summary=libCitationSummary(result.statements);
+      await libStoreCitation(paper,result);
+      libState.citationFilter="all";
+      libState.tab="citations";
+      libPaintInspector();
+      notify(result.status==="no_contexts"?(result.note||"Tidak ada cuplikan sitasi yang tersedia."):"Pernyataan sitasi diambil: "+result.statements.length+" konteks.");
+      return;
+    }
+    case "citation-ai":{
+      if(!paper)throw Error("Referensi tidak ditemukan.");
+      if(typeof catalog==="undefined"||!catalog?.ai)throw Error("Penyedia AI belum aktif. Atur di Home terlebih dahulu.");
+      const data=libCitationData(paper);
+      if(!data?.statements?.length)throw Error("Ambil pernyataan sitasi terlebih dahulu.");
+      modal("Klasifikasi sitasi dengan AI",'<div class="stack">'
+        +'<p>Kirim '+data.statements.length+' cuplikan sitasi ke '+esc(catalog.provider||"penyedia AI")+' untuk klasifikasi stance: mendukung, bertentangan, atau menyebut. Hasil tetap draft yang perlu ditinjau terhadap konteks sumber.</p>'
+        +'<label class="checkline"><input type="checkbox" id="lib-cite-ai-consent"> Izinkan pengiriman cuplikan sitasi ke penyedia AI</label>'
+        +btn("Jalankan klasifikasi AI","citation-ai-run:"+paper.id,"primary")+'</div>');
+      return;
+    }
+    case "citation-override":{
+      if(!libWritable())throw Error("Hanya pemilik proyek yang dapat mengubah stance sitasi.");
+      if(!paper)throw Error("Referensi tidak ditemukan.");
+      const data=libCitationData(paper);
+      const index=Number(dataset.libIndex);
+      if(!data?.statements?.[index])throw Error("Pernyataan sitasi tidak ditemukan.");
+      const select=document.querySelector('[data-lib-cite-select="'+index+'"]');
+      const value=select?.value||"";
+      if(value&&!Object.hasOwn(LIB_CITATION_STANCES,value))throw Error("Stance sitasi tidak valid.");
+      const next=JSON.parse(JSON.stringify(data));
+      if(value)next.statements[index].override=value;else delete next.statements[index].override;
+      next.summary=libCitationSummary(next.statements);
+      await libStoreCitation(paper,next);
+      libState.tab="citations";
+      libPaintInspector();
+      notify(value?"Stance tinjauan reviewer disimpan.":"Stance kembali ke draft otomatis.");
+      return;
+    }
+    case "citation-export":{
+      if(!paper)throw Error("Referensi tidak ditemukan.");
+      const data=libCitationData(paper);
+      if(!data)throw Error("Belum ada data sitasi untuk referensi ini.");
+      reviewDownload("litreva-sitasi-"+paper.id+".json",
+        JSON.stringify({...data,summary:libCitationSummary(data.statements||[]),exported_at:new Date().toISOString()},null,2),"application/json");
+      notify("Data sitasi diunduh.");
       return;
     }
     default:

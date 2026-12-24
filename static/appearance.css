@@ -119,6 +119,30 @@
 
 #workspace { max-width: var(--workspace-width); }
 #sidebar { background: var(--sidebar); }
+.sidebar-hide, #menu {
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  flex: none;
+}
+.sidebar-hide { position: absolute; top: 22px; right: 14px; display: inline-flex; }
+.sidebar-hide:hover, #menu:hover { background: var(--soft); color: var(--ink); filter: none; }
+.brand { padding-right: 42px; }
+@media (min-width: 761px) {
+  :root[data-sidebar="hidden"] .shell { grid-template-columns: minmax(0, 1fr); }
+  :root[data-sidebar="hidden"] #sidebar { display: none; }
+  :root[data-sidebar="hidden"] #menu { display: inline-flex; }
+}
+@media (max-width: 760px) {
+  .sidebar-hide { top: 16px; right: 12px; }
+  #menu { display: inline-flex; }
+}
 .slash { color: var(--muted); }
 .model-chip {
   background: var(--surface);

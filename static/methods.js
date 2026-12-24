@@ -35,7 +35,7 @@
       report.print();
     };
     frame.srcdoc='<!doctype html><html lang="id"><meta charset="utf-8"><title>'+escape(title+" · "+project)+'</title>'
-      +'<style>@page{margin:17mm}body{font:11pt/1.5 system-ui;color:#1f2937;overflow-wrap:anywhere}'
+      +'<link rel="stylesheet" href="fonts/families.css"><style>@page{margin:17mm}body{font-family:'+litrevaFontFamily()+';font-size:11pt;line-height:1.5;color:#1f2937;overflow-wrap:anywhere}'
       +'header{border-bottom:3px solid #047a6b;margin-bottom:20px}h1,h2,h3{break-after:avoid;color:#14544c}h1{font-size:24pt}'
       +'.score{font-weight:bold;font-size:23pt;color:#047a6b}table{width:100%;border-collapse:collapse;table-layout:fixed}'
       +'thead{display:table-header-group}th,td{padding:7px;border:1px solid #cbd5d4;text-align:left;vertical-align:top}'
@@ -540,9 +540,9 @@
         }
         return {color:"hsl("+Math.round((groups.get(node.label)*137.5)%360)+" 64% 43%)",size:Math.min(12,4+Math.sqrt(node.count)*2),opacity:1};
       }
-      const svg=shown.length?'<svg viewBox="0 0 480 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Peta bibliometrik">'+(directed?'<defs><marker id="lm-arrow" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8" fill="#779b91"/></marker></defs>':'')+
+      const svg=shown.length?'<svg viewBox="0 0 480 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Peta bibliometrik" font-family="'+litrevaFontFamily()+'">'+(directed?'<defs><marker id="lm-arrow" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8" fill="#779b91"/></marker></defs>':'')+
         (display==="density"?spatialDensity(shown,xy):shownEdges.map(e=>{const a=xy.get(e.a),b=xy.get(e.b),d=Math.hypot(b.x-a.x,b.y-a.y)||1;const x=directed?b.x-12*(b.x-a.x)/d:b.x,y=directed?b.y-12*(b.y-a.y)/d:b.y;return '<line x1="'+a.x+'" y1="'+a.y+'" x2="'+x+'" y2="'+y+'" stroke="#a4bfb5" '+(directed?'marker-end="url(#lm-arrow)" ':'')+'stroke-width="'+Math.min(5,0.65+Math.log2(1+e.weight))+'"/>';}).join(""))+
-        shown.map(n=>{const {x,y}=xy.get(n.label),a=appearance(n);return '<g><title>'+escape(n.label+" · "+n.count+" artikel"+(a.avg?" · "+a.avg.toFixed(1):""))+'</title><circle cx="'+x+'" cy="'+y+'" r="'+a.size+'" fill="'+a.color+'" opacity="'+a.opacity+'"/><text x="'+x+'" y="'+(y-a.size-3)+'" fill="currentColor" font-family="sans-serif" font-size="10" text-anchor="middle">'+escape(n.label.slice(0,20))+'</text></g>';}).join("")+'</svg>':"";
+        shown.map(n=>{const {x,y}=xy.get(n.label),a=appearance(n);return '<g><title>'+escape(n.label+" · "+n.count+" artikel"+(a.avg?" · "+a.avg.toFixed(1):""))+'</title><circle cx="'+x+'" cy="'+y+'" r="'+a.size+'" fill="'+a.color+'" opacity="'+a.opacity+'"/><text x="'+x+'" y="'+(y-a.size-3)+'" fill="currentColor" font-size="10" text-anchor="middle">'+escape(n.label.slice(0,20))+'</text></g>';}).join("")+'</svg>':"";
       const titles=new Map(graph.corpus.map(p=>[p.id,p.title]));
       const list=ids=>'<details><summary>'+ids.length+' artikel</summary><ul>'+ids.map(id=>'<li>'+escape(titles.get(id))+'</li>').join("")+'</ul></details>';
       area.innerHTML='<h2>Hasil pemetaan</h2><p class="muted">'+graph.nodes.length+' simpul · '+graph.edges.length+' hubungan · '+graph.corpus.length+' artikel · '+escape(dateLabel(graph.created))+'</p>'

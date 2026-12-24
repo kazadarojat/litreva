@@ -2,37 +2,74 @@
 const $=s=>document.querySelector(s);
 const root=$("#workspace"), dialog=$("#dialog");
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
-const icons={home:"M3 11 12 4l9 7M6 10v10h12V10",search:"M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",library:"M4 4v16m4-16v16m4-16v16m3-15 5 14",matrix:"M3 4h18v16H3z M3 10h18 M10 4v16",draft:"M5 3h10l4 4v14H5z M8 10h8m-8 4h8m-8 4h5",screening:"M3 5h18l-7 8v6l-4 2v-8z",appraisal:"M4 4h16v16H4z M7 12l3 3 7-8",maps:"M5 18l7-13 7 13-14-1",similarity:"M3 6h12v15H3z M8 3h12v14",journal:"M3 5q5-2 9 1 4-3 9-1v14q-5-2-9 1-4-3-9-1z M12 6v14",ai:"M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"};
-const iconAccents={search:"M16 16l5 5",library:"M15 5l5 14",matrix:"M10 10h8",draft:"M8 14h8",
-  screening:"M10 19l4-2",appraisal:"M7 12l3 3 7-8",maps:"M5 18l14-1",synthesis:"M10 10h8",
-  ask:"M16 16l5 5",explore:"M5 18l14-1",prisma:"M10 19l4-2",meta:"M5 18l14-1",
-  metrics:"M10 10h8",chart:"M5 18l14-1",aiappraisal:"M7 12l3 3 7-8",overview:"M10 10h8"};
+const icons={
+  home:"M3 11 12 4l9 7M6 10v10h12V10",
+  profile:"M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2",
+  about:"M12 11v6 M12 7h.01 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0",
+  search:"M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
+  explore:"M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0",
+  ask:"M4 4h16v13H9l-5 4z",
+  advice:"M9 18h6m-5 3h4M9 15v-1a6 6 0 1 1 6 0v1",
+  assistant:"M3 9l9-5 9 5-9 5z M6 11.5V17c2 1.6 4 2.5 6 2.5s4-.9 6-2.5v-5.5",
+  library:"M4 4v16m4-16v16m4-16v16m3-15 5 14",
+  matrix:"M3 4h18v16H3z M3 10h18 M10 4v16",
+  synthesis:"M12 4l8 4.5-8 4.5-8-4.5z M4 13l8 4.5 8-4.5 M4 17l8 4.5 8-4.5",
+  draft:"M5 3h10l4 4v14H5z M15 3v4h4 M8 11h8 M8 15h8 M8 19h5",
+  fullpaper:"M5 3h9l4 4v8 M5 3v18h10 M9 9h6 M9 13h5 M15 3v4h4",
+  prospero:"M4 4h16v12H4z M8 8h8 M8 11h5",
+  studio:"M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M10 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0 M21 15l-5-5L5 21",
+  overview:"M4 14a8 8 0 0 1 16 0 M7 18h10 M13.5 14a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0",
+  screening:"M3 5h18l-7 8v6l-4 2v-8z",
+  appraisal:"M4 4h16v16H4z M7 12l3 3 7-8",
+  aiappraisal:"M8 4H6v17h12V4h-2 M9 3h6v3H9z M9 9h6 M9 13h4",
+  maps:"M5 18l7-13 7 13-14-1",
+  prisma:"M4 4h5v4H4z M15 4h5v4h-5z M8 16h8v4H8z M6.5 8v4h11V8 M12 12v4",
+  meta:"M4 4v16 M7 8h10 M7 16h10 M17 6v4 M17 14v4",
+  metrics:"M4 20h16 M7 20v-6 M12 20V9 M17 20V5",
+  chart:"M4 5v14h16",
+  quality:"M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z",
+  consensus:"M12 4v16 M8 20h8 M6 8h12 M6 8L4 13h5z M18 8l2 5h-5z",
+  similarity:"M3 6h12v15H3z M8 3h12v14",
+  ai:"M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z",
+  journal:"M3 5q5-2 9 1 4-3 9-1v14q-5-2-9 1-4-3-9-1z M12 6v14"
+};
+icons.bulb=icons.advice;
+const iconAccents={search:"M16 16l5 5",library:"M15 5l5 14",matrix:"M10 10h8",draft:"M8 15h8",
+  screening:"M10 19l4-2",appraisal:"M7 12l3 3 7-8",maps:"M5 18l14-1",
+  explore:"M15.5 8.5l-2 5.5-5 1.5 2-5.5z",ask:"M9.5 8.5a2.5 2.5 0 1 1 4.2 1.8c-.8.7-1.7 1-1.7 2.2 M12 15h.01",
+  assistant:"M21 9v6",overview:"M12 14l4-5",synthesis:"M12 4l8 4.5-8 4.5-8-4.5z",
+  fullpaper:"M14 20l1-3 4-4 2 2-4 4z",prospero:"M9 16l-1 4 4-2 4 2-1-4",
+  studio:"M21 15l-5-5L5 21",prisma:"M8 16h8v4H8z",meta:"M12 9l4 3-4 3-4-3z",
+  aiappraisal:"M16 15l.8 2.2 2.2 .8-2.2 .8L16 21l-.8-2.2-2.2-.8 2.2-.8z",
+  metrics:"M6 9l4-3 3 2 5-4 M14 4h4v4",chart:"M6 15l4-4 3 2 5-7 3 3",
+  quality:"M8.5 12l2.5 2.5 4.5-5",consensus:"M18 8l2 5h-5z"};
 function icon(k){
   const accent=iconAccents[k];
   return '<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="'+icons[k]+'"/>'
     +(accent?'<path class="icon-accent" d="'+accent+'"/>':"")+'</svg>';
 }
 const groups=[["Proyek aktif",[["overview","Overview"],["search","Litreva Search"],["library","Pustaka"],["matrix","Matriks bukti"],["draft","Manuskrip"]]],["Analisis",[["screening","Seleksi studi"],["appraisal","Critical appraisal"],["maps","Bibliometrik"]]],["Pemeriksaan",[["similarity","Tes Plagiasi"],["ai","AI Detector"],["journal","Jurnal tujuan"]]]];
-icons.overview=icons.matrix;
-icons.synthesis=icons.matrix;groups[0][1].splice(4,0,["synthesis","Sintesis & klaim"]);
-icons.prisma=icons.screening;icons.meta=icons.maps;icons.aiappraisal=icons.appraisal;groups[1][1].push(["prisma","Diagram PRISMA"],["meta","Meta-analisis"],["aiappraisal","AI Critical Appraisal"]);
-icons.explore=icons.maps;icons.metrics=icons.matrix;icons.ask=icons.search;groups[0][1].splice(2,0,["explore","Jelajah sitasi"],["ask","Tanya artikel"]);groups[1][1].push(["metrics","Metrik sitasi"]);
-icons.advice="M9 18h6m-5 3h4M9 15v-1a6 6 0 1 1 6 0v1";groups[0][1].splice(4,0,["advice","Litreva Advice"]);
-icons.chart=icons.maps;groups[1][1].push(["chart","Visualisasi data"]);
-icons.quality=icons.appraisal;groups[1][1].push(["quality","Mutu & pembaruan review"]);
-icons.fullpaper="M4 4h16v16H4z M8 9h8 M8 13h8 M8 17h5";groups[0][1].splice(groups[0][1].findIndex(x=>x[0]==="draft")+1,0,["fullpaper","Fullpaper"]);
-icons.prospero=icons.draft;groups[0][1].push(["prospero","Daftar PROSPERO"]);
-icons.studio=icons.chart;groups[0][1].push(["studio","AI Visual Studio"]);
-icons.about="M12 11v6 M12 7h.01 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0";
-icons.bulb="M9 18h6m-5 3h4M9 15v-1a6 6 0 1 1 6 0v1";
-icons.profile="M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2";
+groups[0][1].splice(4,0,["synthesis","Sintesis & klaim"]);
+groups[1][1].push(["prisma","Diagram PRISMA"],["meta","Meta-analisis"],["aiappraisal","AI Critical Appraisal"]);
+groups[0][1].splice(2,0,["explore","Jelajah sitasi"],["ask","Tanya artikel"]);groups[1][1].push(["metrics","Metrik sitasi"]);
+groups[0][1].splice(4,0,["advice","Litreva Advice"]);
+groups[1][1].push(["chart","Visualisasi data"]);
+groups[1][1].push(["quality","Mutu & pembaruan review"]);
+groups[1][1].push(["consensus","Konsensus bukti"]);
+groups[0][1].splice(groups[0][1].findIndex(x=>x[0]==="draft")+1,0,["fullpaper","Fullpaper"]);
+groups[0][1].push(["prospero","Daftar PROSPERO"]);
+groups[0][1].push(["studio","AI Visual Studio"]);
+groups[0][1].splice(1,0,["assistant","Asisten riset"]);
 const labels={home:"Home",profile:"Profil Peneliti",about:"About Litreva",...Object.fromEntries(groups.flatMap(g=>g[1]))};
 const appEnglish={
   "Ruang kerja":"Workspace","Ruang kerja lokal":"Local workspace","Pengaturan Litreva":"Litreva settings",
-  "Buka navigasi":"Open navigation","Bahasa aplikasi":"App language","Bahasa tampilan":"Display language",
+  "Buka navigasi":"Open navigation","Tutup navigasi":"Close navigation","Sembunyikan navigasi":"Hide navigation",
+  "Tampilkan navigasi":"Show navigation","Bahasa aplikasi":"App language","Bahasa tampilan":"Display language",
   "Proyek aktif":"Active project","Riset proyek":"Research workspace","Analisis":"Analysis","Pemeriksaan":"Checks",
   "Jelajah sitasi":"Citation explorer","Tanya artikel":"Ask papers","Litreva Advice":"Litreva Advice","Pustaka":"Library","Matriks bukti":"Evidence matrix",
+  "Konsensus bukti":"Evidence consensus",
   "Sintesis & klaim":"Synthesis & claims","Manuskrip":"Manuscript","Daftar PROSPERO":"PROSPERO registration",
+  "Asisten riset":"Research assistant","Asisten riset terpandu":"Guided research assistant",
   "Seleksi studi":"Study screening","Mutu & pembaruan review":"Review quality & updates","Bibliometrik":"Bibliometrics","Diagram PRISMA":"PRISMA diagram",
   "Meta-analisis":"Meta-analysis","Metrik sitasi":"Citation metrics","Visualisasi data":"Data visualization",
   "Tes Plagiasi":"Similarity check","Jurnal tujuan":"Target journal","Profil Peneliti":"Researcher profile",
@@ -101,6 +138,7 @@ function showRoute(next,mode="pushState"){
   if(location.hash!==routeHash())history[mode](null,"",routeHash());
   render();
   $("#sidebar").classList.remove("open");
+  syncSidebarToggle();
 }
 async function loadRoute(hash,mode){
   if(pending)await save();
@@ -131,9 +169,9 @@ function navButton(key,label){
   return '<button class="navitem '+(view===key?"on":"")+'" data-a="go:'+key+'"'+(view===key?' aria-current="page"':'')+'>'+icon(key)+esc(ui(label))+'</button>';
 }
 const appDescriptions={
-  overview:"Progres dan milestone",search:"Cari paper lintas basis data",explore:"Referensi, pengutip, dan karya serupa",
+  overview:"Progres dan milestone",assistant:"Alur 10 tahap dan alat terstruktur untuk merancang riset, analisis, dan publikasi",search:"Cari paper lintas basis data",explore:"Referensi, pengutip, dan karya serupa",
   ask:"Tanya PDF dan periksa kutipan",advice:"Konsultasi proyek sebagai pembimbing, rekan, atau editor",library:"Impor PDF, RIS, dan BibTeX",matrix:"Bandingkan temuan antarartikel",
-  synthesis:"Ringkas temuan dan audit klaim",draft:"Tulis dan ekspor naskah",fullpaper:"Tulis artikel seperti Word atau Google Docs dengan pemeriksaan data",prospero:"Siapkan dan salin isian registrasi review",
+  synthesis:"Ringkas temuan dan audit klaim",consensus:"Meter dukungan antarstudi dan snapshot tiap studi",draft:"Tulis dan ekspor naskah",fullpaper:"Tulis artikel seperti Word atau Google Docs dengan pemeriksaan data",prospero:"Siapkan dan salin isian registrasi review",
   screening:"Catat seleksi dan alasan eksklusi",appraisal:"Nilai studi secara manual",
   maps:"Peta kata kunci dan sitasi",prisma:"Buat diagram alur seleksi",meta:"Hitung efek dan buat forest plot",
   aiappraisal:"Usulan penilaian per domain",metrics:"Sitasi, h-index, dan g-index",chart:"Buat grafik dari CSV atau TSV",
@@ -262,7 +300,7 @@ function render(){
  $("#settings").setAttribute("aria-label",ui("Pengaturan Litreva"));
  $("#menu").setAttribute("aria-label",ui("Buka navigasi"));
  $("#nav").innerHTML=navButton("home","Home")+groups.map(([group,items])=>'<div class="navlabel">'+ui(group==="Proyek aktif"&&!p?"Riset proyek":group)+'</div>'+items
-   .filter(([key])=>key==="overview"||key==="prospero"||key==="advice"||key==="quality"||key==="fullpaper"||!p?.methods.tools||p.methods.tools.includes(key)).map(([key,label])=>navButton(key,label)).join("")).join("")
+   .filter(([key])=>["assistant","overview","prospero","advice","quality","fullpaper","consensus"].includes(key)||!p?.methods.tools||p.methods.tools.includes(key)).map(([key,label])=>navButton(key,label)).join("")).join("")
    +navButton("profile","Profil Peneliti")+navButton("about","About Litreva");
  if(view==="home"){renderHome()}
  else if(view==="about"){renderAbout()}
@@ -283,8 +321,10 @@ function render(){
  else if(view==="search"){renderDiscovery()}
  else if(view==="explore"){renderCitationExplore()}
  else if(view==="metrics"){renderCitationMetrics()}
+ else if(view==="consensus"){renderConsensus()}
  else if(view==="ask"){renderAskPapers()}
  else if(view==="advice"){renderAdvice()}
+ else if(view==="assistant"){renderAssistant()}
  else if(view==="prisma"){renderPrisma()}
  else if(view==="meta"){renderMeta()}
  else if(view==="chart"){renderDataChart()}
@@ -523,7 +563,36 @@ async function action(a,el){const [op,arg,sub]=a.split(":");if(await manageProje
  if(op==="paper"){const x=p.papers[+arg];modal("Detail referensi",'<div class="stack">'+input("Judul","ptitle",x.title)+input("Penulis","pauthors",x.authors)+input("DOI","paperdoi",x.doi||"")+input("Abstrak","paperabstract",x.abstract||"",true)+'<label>Tahun publikasi<input id="pyear" type="number" min="1400" max="2199" value="'+esc(x.year)+'"></label>'+'<p class="muted">'+esc([x.year,x.doi].filter(Boolean).join(" · "))+' · '+(x.pages?.length||0)+' halaman</p><label>Peran<select id="prole"><option value="evidence">Sumber bukti</option><option value="example">Contoh penulisan</option></select></label><label><span><input id="excluded" type="checkbox" '+(x.excluded?"checked":"")+'> Keluarkan dari korpus analisis</span></label>'+input("ID studi (sama untuk laporan dari studi yang sama)","studyid",x.study_id||"")+input("Tag (pisahkan dengan koma)","tags",(x.tags||[]).join(", "))+input("Catatan","notes",x.notes||"",true)+libraryPdfActions(x)+(x.pages?.length?btn("Anotasi PDF","annotations:"+arg):"")+'<details><summary>Baca teks sumber</summary><div class="long">'+(x.pages?.length?x.pages.map((t,i)=>'<h4>Halaman '+(i+1)+'</h4><pre>'+esc(t)+'</pre>').join(""):'<pre>'+esc(x.abstract||"Teks belum tersedia.")+'</pre>')+'</div></details>'+btn("Simpan referensi","paperupdate:"+arg,"primary")+'</div>');$("#prole").value=x.role||"evidence";return}
  if(op==="no-ref")return openNoRefReview();
  if(op==="paperupdate"){const x=p.papers[+arg],year=$("#pyear");if(!year.reportValidity())return;Object.assign(x,{title:$("#ptitle").value,authors:$("#pauthors").value,doi:$("#paperdoi").value.trim(),abstract:$("#paperabstract").value.trim(),year:year.value,role:$("#prole").value,notes:$("#notes").value,study_id:$("#studyid").value.trim(),tags:$("#tags").value.split(",").map(t=>t.trim()).filter(Boolean),excluded:$("#excluded").checked});if(x.excluded||x.role==="example")p.claims.filter(c=>c.paper_id===x.id||c.paper_ids?.includes(x.id)).forEach(c=>c.stale=true);await save();dialog.close();render();return}
+ if(op==="citation-ai-run"){
+   const paper=libFindPaper(arg);
+   if(!paper)throw Error("Referensi tidak ditemukan.");
+   const data=libCitationData(paper);
+   if(!data?.statements?.length)throw Error("Ambil pernyataan sitasi terlebih dahulu.");
+   if(!$("#lib-cite-ai-consent")?.checked)throw Error("Setujui pengiriman cuplikan sitasi ke penyedia AI.");
+   if(pending)await save();
+   const contexts=data.statements.map(statement=>statement.context);
+   const response=await json("/api/citation-statements",payload({classify:contexts,consent:true}));
+   const items=Array.isArray(response.items)?response.items:[];
+   const byId=new Map(items.map(item=>[Number(item.id),item]));
+   let aiCount=0;
+   const next=JSON.parse(JSON.stringify(data));
+   next.statements=next.statements.map((statement,index)=>{
+     const label=byId.get(index);
+     if(!label||!Object.hasOwn(LIB_CITATION_STANCES,label.stance))return statement;
+     if(label.classification==="ai")aiCount+=1;
+     return {...statement,stance:label.stance,classification:label.classification};
+   });
+   next.summary=libCitationSummary(next.statements);
+   next.mode=aiCount?"ai":"heuristic";
+   await libStoreCitation(paper,next);
+   dialog.close();
+   libState.tab="citations";
+   libPaintInspector();
+   notify(aiCount?"Klasifikasi AI diterapkan pada "+aiCount+" pernyataan.":"AI tidak mengembalikan label; heuristik dipertahankan.");
+   return;
+ }
  if(op==="column")return matrixColumnForm(arg);
+ if(op==="matrix-preset")return matrixPresetForm();
  if(op==="matrix-ai")return matrixAiForm(arg,sub);
  if(op==="screening-ai")return screeningAiForm();
  if(op==="publication-years")return openPublicationYears();
@@ -575,7 +644,40 @@ $("#settings").onclick=()=>{
   panel.hidden=false;
   $("#settings").setAttribute("aria-expanded","true");
 };
-$("#switch").onclick=()=>run(()=>teamState.enabled&&!teamState.user?teamUI.account():action("switch"));$("#menu").onclick=()=>$("#sidebar").classList.toggle("open");
+function syncSidebarToggle(){
+  const menu=$("#menu"), hide=$("#sidebar-hide"), mobile=window.matchMedia("(max-width:760px)").matches;
+  if(hide){const label=ui("Sembunyikan navigasi");hide.setAttribute("aria-label",label);hide.title=label;}
+  if(!menu)return;
+  if(mobile){
+    const open=$("#sidebar").classList.contains("open");
+    const label=ui(open?"Tutup navigasi":"Buka navigasi");
+    menu.setAttribute("aria-label",label);menu.title=label;menu.setAttribute("aria-expanded",String(open));
+    return;
+  }
+  const hidden=document.documentElement.dataset.sidebar==="hidden";
+  const label=ui(hidden?"Tampilkan navigasi":"Sembunyikan navigasi");
+  menu.setAttribute("aria-label",label);menu.title=label;menu.setAttribute("aria-expanded",String(!hidden));
+}
+function setSidebarHidden(hidden){
+  if(hidden)document.documentElement.dataset.sidebar="hidden";
+  else delete document.documentElement.dataset.sidebar;
+  try{localStorage.setItem("litreva.sidebar",hidden?"hidden":"visible");}catch{}
+  syncSidebarToggle();
+}
+function toggleSidebar(){
+  if(window.matchMedia("(max-width:760px)").matches){
+    $("#sidebar").classList.toggle("open");
+    syncSidebarToggle();
+  }else setSidebarHidden(document.documentElement.dataset.sidebar!=="hidden");
+}
+$("#menu").onclick=toggleSidebar;
+$("#sidebar-hide").onclick=()=>{
+  if(window.matchMedia("(max-width:760px)").matches){$("#sidebar").classList.remove("open");syncSidebarToggle();}
+  else setSidebarHidden(true);
+};
+window.addEventListener("resize",syncSidebarToggle);
+syncSidebarToggle();
+$("#switch").onclick=()=>run(()=>teamState.enabled&&!teamState.user?teamUI.account():action("switch"));
 window.onhashchange=()=>{if(!catalog||routeHash()===location.hash)return;run(async()=>{
   try{await loadRoute(location.hash,"replaceState");}catch(error){history.replaceState(null,"",routeHash());throw error;}
 })};

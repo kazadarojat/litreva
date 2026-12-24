@@ -452,7 +452,17 @@ def chart_data(text, separator):
     return {"columns":rows[0],"data":data}
 
 
-def revise_excerpt(text, operation, language):
+REVISION_TONES = {
+    "": "",
+    "akademik": "formal academic register",
+    "ringkas": "concise wording that keeps essential meaning",
+    "mengalir": "smooth, natural narrative flow",
+    "sederhana": "plain, accessible language for a broad academic audience",
+    "formal": "formal professional tone",
+}
+
+
+def revise_excerpt(text, operation, language, tone=""):
     if isinstance(language, str):
         aliases = {"id":"Indonesia", "id-id":"Indonesia", "indonesia":"Indonesia",
                    "bahasa indonesia":"Indonesia", "en":"English", "en-us":"English",
@@ -463,11 +473,19 @@ def revise_excerpt(text, operation, language):
 
     operations={"polish":"improve academic clarity and grammar","paraphrase":"rephrase in academic language",
                 "summarize":"shorten while retaining essential meaning","translate":"translate into the requested language"}
-    if operation not in operations or language not in ("Indonesia","English") or not isinstance(text,str) or not 5<=len(text.strip())<=4000:
-        raise ValueError("Pilih aksi dan bahasa, lalu masukkan 5–4.000 karakter.")
+    if tone is None:
+        tone = ""
+    if (operation not in operations or language not in ("Indonesia","English")
+            or not isinstance(tone,str) or tone not in REVISION_TONES
+            or not isinstance(text,str) or not 5<=len(text.strip())<=4000):
+        raise ValueError("Pilih aksi, nada, dan bahasa, lalu masukkan 5–4.000 karakter.")
+    if tone and operation not in ("paraphrase","polish"):
+        raise ValueError("Nada hanya berlaku untuk parafrase atau penyuntingan bahasa.")
+    style = REVISION_TONES[tone]
     result=intelligence._ask("Edit the excerpt only. Do not invent claims, change numerical values, add citations, or drop existing numbered citation markers. "
                              "Keep the language except when translating. Return JSON {text:string}.",
-                             {"action":operations[operation],"language":language,"excerpt":text})
+                             {"action":operations[operation],"language":language,
+                              **({"style":style} if style else {}),"excerpt":text})
     revised=result.get("text")
     if not isinstance(revised,str) or not 1<=len(revised.strip())<=8000:
         raise ValueError("Model belum menghasilkan revisi yang bisa ditinjau.")
@@ -476,3 +494,35 @@ def revise_excerpt(text, operation, language):
     if counts(text)!=counts(revised):
         raise ValueError("Usulan AI mengubah penanda sitasi. Coba potongan lain.")
     return revised.strip()
+
+
+def continue_text(context, language="Indonesia", tone="", hint=""):
+    if isinstance(language, str):
+        aliases = {"id":"Indonesia", "id-id":"Indonesia", "indonesia":"Indonesia",
+                   "bahasa indonesia":"Indonesia", "en":"English", "en-us":"English",
+                   "en-gb":"English", "english":"English", "inggris":"English", "bahasa inggris":"English"}
+        language = aliases.get(language.strip().lower(), language)
+    import intelligence
+
+    if tone is None:
+        tone = ""
+    if hint is not None and not isinstance(hint,str):
+        raise ValueError("Arahan lanjutan tidak valid.")
+    hint = " ".join(str(hint or "").split())[:300]
+    if (language not in ("Indonesia","English") or not isinstance(tone,str) or tone not in REVISION_TONES
+            or not isinstance(context,str) or not 20<=len(context.strip())<=6000):
+        raise ValueError("Pilih bahasa dan nada, lalu sediakan konteks 20–6.000 karakter.")
+    result=intelligence._ask("Continue the manuscript from the supplied context. Write one or two new paragraphs that follow "
+                             "naturally from the last sentence. Match the context language except when told otherwise. "
+                             "Do not invent data, statistics, numerical values, study details, or citations; do not add "
+                             "numbered citation markers. If a claim needs a source, leave it for the author instead of "
+                             "fabricating one. Return JSON {text:string}.",
+                             {"language":language,
+                              **({"style":REVISION_TONES[tone]} if tone else {}),
+                              **({"direction":hint} if hint else {}),"context":context.strip()})
+    continued=result.get("text")
+    if not isinstance(continued,str) or not 10<=len(continued.strip())<=4000:
+        raise ValueError("Model belum menghasilkan lanjutan paragraf yang bisa ditinjau.")
+    if re.search(r"\[\d+(?:\s*[,–-]\s*\d+)*\]",continued):
+        raise ValueError("Usulan AI menambahkan penanda sitasi. Tinjau ulang atau tulis sitasi secara manual.")
+    return continued.strip()

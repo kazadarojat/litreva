@@ -269,8 +269,9 @@ function bindGenerationComposer() {
       planning.hidden=false;
       form.setAttribute("aria-busy","true");
       try{
-        const plan=await json("/api/generate/plan",{prompt:workMode==="continue"?prompt+"\n\nKonteks draf:\n"+draftText.slice(0,2000):prompt,goal,kind,language,journal,sources:referenceMode==="import"?[]:values.getAll("source"),
-          agentic:agentic.getAttribute("aria-pressed")==="true",ai:values.get("ai")==="on",attachment_count:attachments.length});
+        const plan=await json("/api/generate/plan",{prompt,goal,kind,language,journal,sources:referenceMode==="import"?[]:values.getAll("source"),
+          agentic:agentic.getAttribute("aria-pressed")==="true",ai:values.get("ai")==="on",attachment_count:attachments.length,
+          draft:draftText.slice(0,24000)});
         plan.referenceMode=referenceMode;
         plan.draftText=draftText;
         const selected=form.revelationIdea;

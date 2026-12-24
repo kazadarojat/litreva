@@ -856,7 +856,7 @@ def _word(state):
         raise ValueError("Naskah kosong. Tulis atau buat draf sebelum mengekspor full paper.")
     used = {}
     citation_style=state.get("citation_style","existing")
-    if citation_style not in {"existing","apa","vancouver","harvard","ieee"}:
+    if citation_style not in citations.STYLES:
         raise ValueError("Pilih gaya sitasi yang valid.")
     by_id={paper["id"]:paper for paper in papers}
 
@@ -868,12 +868,7 @@ def _word(state):
                 if "," in value else {"literal":value} for value in _authors(paper)]
 
     def short_author(paper):
-        others=[entry.get("family") or entry.get("literal") for entry in names(paper)]
-        if not others:
-            return paper.get("title") or "—"
-        if len(others)==2:
-            return " & ".join(others)
-        return others[0]+(" et al." if len(others)>2 else "")
+        return citations.short_author(paper,citation_style)
 
     def track(paper):
         used[paper["id"]]=paper
@@ -888,8 +883,13 @@ def _word(state):
         if citation_style in citations.AUTHOR_DATE:
             def label(paper):
                 return author_date_labels.get(paper["id"],{}).get("year") or citations._year(paper.get("year")) or "n.d."
-            ordered=sorted(refs,key=lambda paper:(citations.short_author(paper).casefold(),label(paper).casefold(),paper["id"]))
-            return "("+"; ".join(f"{citations.short_author(paper)}, {label(paper)}" for paper in ordered)+")"
+            ordered=sorted(refs,key=lambda paper:(citations.short_author(paper,citation_style).casefold(),label(paper).casefold(),paper["id"]))
+            separator=" " if citation_style=="chicago" else ", "
+            return "("+"; ".join(f"{citations.short_author(paper,citation_style)}{separator}{label(paper)}" for paper in ordered)+")"
+        if citation_style=="mla":
+            ordered=sorted(refs,key=lambda paper:(citations.short_author(paper,"mla").casefold(),
+                                                  safe(paper.get("title")).casefold(),paper["id"]))
+            return "("+"; ".join(citations.short_author(paper,"mla") for paper in ordered)+")"
         return "["+", ".join(map(str,numbers))+"]"
     # Accepted proposals already carry a bibliography whose numbers refer to
     # cited papers in evidence order, independent of the library sort order.
@@ -1033,22 +1033,13 @@ def _word(state):
             ordered.sort(key=lambda paper:(short_author(paper).casefold(),
                 (author_date_labels.get(paper["id"],{}).get("year") or _year(paper.get("year")) or "").casefold(),
                 safe(paper.get("title")).casefold(),paper["id"]))
+        elif citation_style=="mla":
+            ordered.sort(key=lambda paper:(short_author(paper).casefold(),safe(paper.get("title")).casefold(),paper["id"]))
         for index, paper in enumerate(ordered, 1):
-            if citation_style in {"apa","vancouver","harvard","ieee"}:
+            if citation_style in {"apa","vancouver","harvard","ieee","mla","chicago"}:
                 paragraph=doc.add_paragraph()
                 authors=names(paper)
-                def author_text(author):
-                    if not author.get("family"):
-                        return author.get("literal") or "—"
-                    initials=[part[0] for part in re.findall(r"[^\W\d_]+",author.get("given") or "")]
-                    if citation_style=="apa":
-                        return author["family"]+(", "+" ".join(part+"." for part in initials) if initials else "")
-                    if citation_style=="harvard":
-                        return author["family"]+(", "+"".join(part+"." for part in initials) if initials else "")
-                    if citation_style=="ieee":
-                        return " ".join([part+"." for part in initials]+[author["family"]])
-                    return author["family"]+(" "+"".join(initials) if initials else "")
-                people=[author_text(author) for author in authors]
+                people=[citations._author_text(author,citation_style,position==0) for position,author in enumerate(authors)]
                 title=safe(paper.get("title")).rstrip(".")
                 year=safe(paper.get("year")) or "n.d."
                 if citation_style in citations.AUTHOR_DATE:
@@ -1056,7 +1047,32 @@ def _word(state):
                 journal=safe(paper.get("journal"))
                 volume,issue,pages=(safe(paper.get(field)) for field in ("volume","issue","pagination"))
                 doi=_doi(paper.get("doi"))
-                if citation_style=="apa":
+                if citation_style=="mla":
+                    show=citations._mla_authors(people)
+                    paragraph.add_run(citations._authors_lead(show))
+                    if journal:
+                        paragraph.add_run(f"“{citations._title_sentence(title)}” ")
+                        paragraph.add_run(journal).italic=True
+                        details=[f"vol. {volume}" if volume else "",f"no. {issue}" if issue else "",year,
+                                 f"pp. {pages}" if pages else ""]
+                        paragraph.add_run(", "+", ".join(part for part in details if part)+".")
+                    else:
+                        paragraph.add_run(citations._title_sentence(title)).italic=True
+                    locator=citations._locator(paper,doi)
+                    paragraph.add_run(f" {locator}." if locator else "")
+                elif citation_style=="chicago":
+                    show=citations._chicago_authors(people)
+                    paragraph.add_run(citations._authors_lead(show)+f"{year}. ")
+                    if journal:
+                        paragraph.add_run(f"“{citations._title_sentence(title)}” ")
+                        paragraph.add_run(journal).italic=True
+                        paragraph.add_run((f" {volume}" if volume else "")+(f" ({issue})" if issue else "")
+                                          +(f": {pages}" if pages else "")+".")
+                    else:
+                        paragraph.add_run(citations._title_sentence(title)).italic=True
+                    locator=citations._locator(paper,doi)
+                    paragraph.add_run(f" {locator}." if locator else "")
+                elif citation_style=="apa":
                     show=(", ".join(people[:19])+", … "+people[-1] if len(people)>20 else
                           ", ".join(people[:-1])+(", " if len(people)>2 else " ")+"& "+people[-1] if len(people)>1 else
                           people[0] if people else "")

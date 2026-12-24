@@ -8,9 +8,7 @@ let fpResizeBound=false;
 let fpSelectionFrame=null;
 
 const FP_VIEW_KEY="litrevaFullpaperView";
-const FP_VIEW_DEFAULTS={nav:"outline",zoom:100,font:"Georgia",side:true,navOpen:true,focus:false,zen:false,spacing:"1.8"};
-const FP_FONTS=[["Georgia",'Georgia,"Times New Roman",serif'],["Times New Roman",'"Times New Roman",Times,serif'],
-  ["Arial","Arial,Helvetica,sans-serif"],["Segoe UI",'"Segoe UI",Arial,sans-serif']];
+const FP_VIEW_DEFAULTS={nav:"outline",zoom:100,side:true,navOpen:true,focus:false,zen:false,spacing:"1.8"};
 const FP_ZOOMS=[80,90,100,110,125,150];
 const FP_SPACINGS=["1.0","1.15","1.5","1.8","2.0","2.5"];
 const FP_ICON_PATHS={
@@ -46,6 +44,8 @@ const FP_KEY_BY_NAME=(()=>{
 })();
 const FP_SECTION_OPTIONS=[["abstract","Abstrak","Abstract"],["introduction","Pendahuluan","Introduction"],
   ["methods","Metode","Methods"],["results","Hasil","Results"],["discussion","Pembahasan","Discussion"],["conclusion","Kesimpulan","Conclusion"]];
+const FP_TONES=[["","Tanpa preferensi gaya"],["akademik","Akademik formal"],["ringkas","Ringkas"],
+  ["mengalir","Mengalir alami"],["sederhana","Sederhana dan mudah dipahami"],["formal","Formal profesional"]];
 const FP_ISSUE_LABELS={error:"Perlu diperbaiki",warning:"Perlu ditinjau",info:"Informasi"};
 const FP_ACTION_LABELS={"go:library":"Buka Pustaka","go:quality":"Buka Mutu","go:meta":"Buka Meta-analisis","go:draft":"Buka Manuskrip"};
 
@@ -93,6 +93,7 @@ const FP_COMMANDS=[
   {id:"format.quote",label:"Kutipan blok",group:"format",icon:"quote",editable:true,run:()=>fpSetBlockType("quote")},
   {id:"format.clear",label:"Hapus format",group:"format",glyph:"Tx",editable:true,run:()=>fpClearInlineFormat()},
   {id:"ai.section",label:"Tulis bagian dengan AI",group:"ai",icon:"sparkles",editable:true,ai:true,run:()=>fpAiSection()},
+  {id:"ai.continue",label:"Lanjutkan paragraf dengan AI",group:"ai",editable:true,ai:true,run:()=>fpAiContinue()},
   {id:"ai.polish",label:"Sunting blok dengan AI",group:"ai",editable:true,ai:true,run:()=>fpAiEdit("polish")},
   {id:"ai.paraphrase",label:"Parafrase dengan AI",group:"ai",editable:true,ai:true,run:()=>fpAiEdit("paraphrase")},
   {id:"ai.summarize",label:"Ringkas dengan AI",group:"ai",editable:true,ai:true,run:()=>fpAiEdit("summarize")},
@@ -108,7 +109,7 @@ const FP_MENUS=[
   {id:"view",label:"Tampilan",items:["view.zoomIn","view.zoomOut","view.zoomReset",null,"view.nav","view.sidebar","view.focus","view.zen"]},
   {id:"insert",label:"Sisipkan",items:["insert.section","insert.paragraph","insert.citation","insert.quote","insert.bibliography",null,"format.bullet","format.numbered","format.quote"]},
   {id:"format",label:"Format",items:["format.bold","format.italic","format.underline","format.strike","format.superscript","format.subscript","format.highlight",null,"format.alignLeft","format.alignCenter","format.alignRight","format.alignJustify",null,"format.heading","format.paragraph","format.bullet","format.numbered","format.indent","format.outdent","format.quote",null,"format.clear"]},
-  {id:"ai",label:"AI",items:["ai.section","ai.polish","ai.paraphrase","ai.summarize","ai.translate",null,"ai.verify"]},
+  {id:"ai",label:"AI",items:["ai.section","ai.continue","ai.polish","ai.paraphrase","ai.summarize","ai.translate",null,"ai.verify"]},
   {id:"tools",label:"Alat",items:["tools.consistency","tools.versions","file.exportOther","file.manuscript"]}
 ];
 
@@ -379,8 +380,6 @@ function fpChromeHtml(front,editable){
   }).join("");
   const tool=id=>fpCommandButton(FP_COMMAND_BY_ID.get(id));
   const styleOptions='<option value="p">Normal</option><option value="h">Judul bagian</option><option value="quote">Kutipan blok</option>';
-  const fontOptions=FP_FONTS.map(([name])=>'<option value="'+esc(name)+'"'+(viewPrefs.font===name?" selected":"")+'>'
-    +esc(name)+'</option>').join("");
   const spacingOptions=FP_SPACINGS.map(value=>'<option value="'+value+'"'+(String(viewPrefs.spacing||"1.8")===value?" selected":"")+'>'
     +'Spasi '+value+'</option>').join("");
   const zoomOptions=FP_ZOOMS.map(value=>'<option value="'+value+'"'+(Number(viewPrefs.zoom)===value?" selected":"")+'>'
@@ -391,7 +390,6 @@ function fpChromeHtml(front,editable){
       +'<span class="fp-tool-sep" aria-hidden="true"></span>'
       +'<div class="fp-tool-group fp-tool-selects">'
         +'<select id="fp-style-select" class="fp-select" aria-label="Gaya paragraf"'+(editable?"":" disabled")+'>'+styleOptions+'</select>'
-        +'<select id="fp-font-select" class="fp-select fp-select-font" aria-label="Jenis huruf">'+fontOptions+'</select>'
         +'<select id="fp-spacing-select" class="fp-select fp-select-spacing" aria-label="Spasi baris">'+spacingOptions+'</select>'
         +'<select id="fp-zoom-select" class="fp-select fp-select-zoom" aria-label="Zoom tampilan">'+zoomOptions+'</select>'
       +'</div>'
@@ -494,9 +492,9 @@ function renderFullpaper(){
       +'<section class="fp-card"><div class="fp-card-head"><h2>Asisten AI</h2>'
         +'<button type="button" class="fp-panel-close" data-fp="view.sidebar" aria-label="Tutup panel samping" title="Tutup panel samping">✕</button></div>'
         +'<p class="fp-card-note" id="fp-ai-context">Pilih blok untuk melihat konteks bagian.</p>'
-        +'<div class="fp-ai-actions">'+aiButton("Tulis bagian","ai-section")+aiButton("Sunting blok","ai-edit")
-          +aiButton("Parafrase","ai-paraphrase")+aiButton("Ringkas","ai-summarize")+aiButton("Terjemahkan","ai-translate")
-          +aiButton("Periksa klaim","ai-verify")+'</div>'
+        +'<div class="fp-ai-actions">'+aiButton("Tulis bagian","ai-section")+aiButton("Lanjutkan paragraf","ai-continue")
+          +aiButton("Sunting blok","ai-edit")+aiButton("Parafrase","ai-paraphrase")+aiButton("Ringkas","ai-summarize")
+          +aiButton("Terjemahkan","ai-translate")+aiButton("Periksa klaim","ai-verify")+'</div>'
         +'<p class="fp-card-note">'+(catalog.ai?'Model aktif: '+esc(catalog.provider||"AI"):'Model AI belum aktif. Aktifkan di Home → Penyedia AI.')+'</p></section>'
     +'</aside></div></div></div>';
   fpBindShell();
@@ -516,12 +514,9 @@ function fpApplyView(){
   shell.classList.toggle("fp-nonav",prefs.navOpen===false);
   shell.classList.toggle("fp-zen",!!prefs.zen);
   document.body.classList.toggle("fp-zen",!!prefs.zen&&view==="fullpaper");
-  const font=FP_FONTS.find(item=>item[0]===prefs.font)||FP_FONTS[0];
-  shell.style.setProperty("--fp-font",font[1]);
   shell.style.setProperty("--fp-zoom",String((Number(prefs.zoom)||100)/100));
   const spacing=FP_SPACINGS.includes(String(prefs.spacing))?String(prefs.spacing):"1.8";
   shell.style.setProperty("--fp-line-height",spacing);
-  const fontSelect=$("#fp-font-select");if(fontSelect)fontSelect.value=font[0];
   const zoomSelect=$("#fp-zoom-select");if(zoomSelect)zoomSelect.value=String(Number(prefs.zoom)||100);
   const spacingSelect=$("#fp-spacing-select");if(spacingSelect)spacingSelect.value=spacing;
   const activeType=fpState.blocks[fpState.active]?.type;
@@ -819,9 +814,6 @@ function fpShellChange(event){
     if(!fpState.editable)return;
     fpSetBlockType(["h","quote"].includes(target.value)?target.value:"p",true);
     return;
-  }
-  if(target.id==="fp-font-select"){
-    fpState.view.font=target.value;fpSaveView();fpApplyView();return;
   }
   if(target.id==="fp-spacing-select"){
     fpState.view.spacing=FP_SPACINGS.includes(target.value)?target.value:"1.8";
@@ -1621,6 +1613,7 @@ function fpToolbarAction(op,element){
   if(op==="add-paragraph"){fpAddParagraph();return;}
   if(op==="cite"){fpCiteDialog();return;}
   if(op==="ai-section"){fpAiSection();return;}
+  if(op==="ai-continue"){fpAiContinue();return;}
   if(op==="ai-edit"){fpAiEdit("polish");return;}
   if(op==="ai-paraphrase"){fpAiEdit("paraphrase");return;}
   if(op==="ai-summarize"){fpAiEdit("summarize");return;}
@@ -2348,7 +2341,7 @@ function fpEligibleCitationPapers(){
 }
 function fpCitationStyles(){
   return typeof LIB_STYLES!=="undefined"?LIB_STYLES:[["existing","Litreva (gaya bawaan)"],["apa","APA 7"],
-    ["vancouver","Vancouver"],["harvard","Harvard"],["ieee","IEEE"]];
+    ["vancouver","Vancouver"],["harvard","Harvard"],["ieee","IEEE"],["mla","MLA 9"],["chicago","Chicago (author-date)"]];
 }
 function fpCitationStyleDefault(){
   const styles=fpCitationStyles();
@@ -2803,21 +2796,102 @@ function fpAiEdit(operation){
   if(source.length<5){notify("Isi blok atau pilih teks minimal 5 karakter.");return;}
   if(source.length>4000){notify("Pilih potongan teks hingga 4.000 karakter.");return;}
   const options=[["polish","Perjelas bahasa akademik"],["paraphrase","Parafrase"],["summarize","Ringkas"],["translate","Terjemahkan"]];
+  const tones=FP_TONES.map(([value,label])=>'<option value="'+value+'">'+esc(label)+'</option>').join("");
   modal("Sunting dengan AI",'<form id="fp-edit-form" class="stack"><label>Potongan teks<textarea name="text" rows="5" required minlength="5" maxlength="4000">'+esc(source)+'</textarea></label>'
     +'<div class="grid"><label>Aksi<select name="operation">'+options.map(([value,label])=>'<option value="'+value+'"'+(value===operation?" selected":"")+'>'+esc(label)+'</option>').join("")+'</select></label>'
-    +'<label>Target terjemahan<select name="language"><option>Indonesia</option><option>English</option></select></label></div>'
+    +'<label>Target terjemahan<select name="language"><option>Indonesia</option><option>English</option></select></label>'
+    +'<label>Nada gaya<select name="tone">'+tones+'</select></label></div>'
+    +'<p class="muted thin">Nada hanya berlaku untuk parafrase atau penyuntingan bahasa; ringkas dan terjemahkan mengabaikan nada.</p>'
     +'<label class="checkline"><input type="checkbox" name="consent" required> Kirim potongan teks ke '+esc(catalog.provider||"penyedia AI")+'</label>'
     +'<div><button class="primary" type="submit">Usulkan revisi</button></div></form>');
   const form=$("#fp-edit-form");
+  const syncTone=()=>{
+    const tone=form.elements.tone;
+    if(!tone)return;
+    const allowed=["paraphrase","polish"].includes(form.elements.operation.value);
+    tone.disabled=!allowed;
+    if(!allowed)tone.value="";
+  };
+  form.elements.operation.onchange=syncTone;
+  syncTone();
   form.onsubmit=event=>{
     event.preventDefault();
     run(async()=>{
       const task=Object.fromEntries(new FormData(form));
       if(String(task.text||"").trim().length<5)throw Error("Potongan teks minimal 5 karakter.");
-      const result=await json("/api/revise-excerpt",payload({text:task.text,operation:task.operation,language:task.language,consent:task.consent==="on"}));
-      fpShowEditProposal(index,{text:String(task.text).trim(),operation:task.operation,whole,source},result.text);
+      const tone=["paraphrase","polish"].includes(task.operation)?(task.tone||""):"";
+      const result=await json("/api/revise-excerpt",payload({text:task.text,operation:task.operation,language:task.language,tone,consent:task.consent==="on"}));
+      fpShowEditProposal(index,{text:String(task.text).trim(),operation:task.operation,tone,whole,source},result.text);
     },event.submitter);
   };
+}
+function fpAiContinue(){
+  if(!catalog.ai){notify("Hubungkan model di Home → Penyedia AI untuk melanjutkan tulisan.");return;}
+  if(!fpState?.editable)return;
+  let anchor=fpActiveParagraphIndex();
+  if(anchor==null){
+    const blocks=fpState.blocks;
+    for(let i=blocks.length-1;i>=0;i--)if(fpIsTextBlock(blocks[i])){anchor=i;break;}
+  }
+  const blocks=fpState.blocks;
+  const end=anchor??blocks.length-1;
+  const collect=(from,to)=>blocks.slice(Math.max(0,from),Math.max(0,to)+1)
+    .map(block=>fpPlainInline(block.text||"").trim()).filter(Boolean).join("\n\n");
+  let context=collect(end-3,end);
+  if(context.length<20)context=collect(0,end);
+  if(context.length<20){notify("Tulis minimal 20 karakter konteks sebelum melanjutkan dengan AI.");return;}
+  if(context.length>6000)context=context.slice(-6000);
+  const defaultLanguage=fpEnglish()?"English":"Indonesia";
+  const languageOptions=["Indonesia","English"].map(value=>
+    '<option'+(value===defaultLanguage?" selected":"")+'>'+value+'</option>').join("");
+  const toneOptions=FP_TONES.map(([value,label])=>'<option value="'+value+'">'+esc(label)+'</option>').join("");
+  modal("Lanjutkan paragraf dengan AI",'<form id="fp-continue-form" class="stack">'
+    +'<label>Konteks naskah (20–6.000 karakter)<textarea name="context" rows="6" required minlength="20" maxlength="6000">'+esc(context)+'</textarea></label>'
+    +'<div class="grid"><label>Bahasa lanjutan<select name="language">'+languageOptions+'</select></label>'
+    +'<label>Nada gaya<select name="tone">'+toneOptions+'</select></label></div>'
+    +'<label>Arahan tambahan (opsional)<input name="hint" maxlength="300" placeholder="Misalnya: lanjutkan ke implikasi klinis tanpa angka baru"></label>'
+    +'<p class="muted thin">AI diminta menulis 1–2 paragraf lanjutan tanpa mengarang data, angka, atau sitasi. Usulan ditampilkan dulu dan tidak menambah penanda sitasi bernomor.</p>'
+    +'<label class="checkline"><input type="checkbox" name="consent" required> Kirim konteks naskah ke '+esc(catalog.provider||"penyedia AI")+'</label>'
+    +'<div><button class="primary" type="submit">Usulkan lanjutan</button></div><p role="status" id="fp-continue-status"></p></form>');
+  const form=$("#fp-continue-form");
+  form.onsubmit=event=>{
+    event.preventDefault();
+    run(async()=>{
+      if(pending)await fpSaveNow(false);
+      const task=Object.fromEntries(new FormData(form));
+      if(String(task.context||"").trim().length<20)throw Error("Konteks minimal 20 karakter.");
+      const status=$("#fp-continue-status");
+      if(status)status.textContent="Menyusun lanjutan paragraf…";
+      const result=await json("/api/continue-writing",payload({context:task.context,language:task.language,tone:task.tone||"",hint:task.hint||"",consent:task.consent==="on"}));
+      fpShowContinueProposal(anchor,{language:task.language,tone:task.tone||""},result.text);
+    },event.submitter);
+  };
+}
+function fpShowContinueProposal(anchor,task,proposed){
+  modal("Tinjau lanjutan AI",'<div class="stack"><p class="muted">Periksa validitas klaim dan tambahkan sitasi manual bila perlu. AI tidak diizinkan mengarang data atau sitasi.</p>'
+    +'<div><strong>Lanjutan usulan</strong><pre class="long">'+esc(proposed)+'</pre></div>'
+    +'<div class="actions"><button type="button" class="primary" id="fp-apply-continue">Tambahkan setelah paragraf</button>'
+    +'<button type="button" class="btn" id="fp-copy-continue">Salin</button>'+btn("Tutup","close")+'</div></div>');
+  $("#fp-copy-continue").onclick=()=>fpCopyText(proposed,"Lanjutan disalin ke clipboard.");
+  $("#fp-apply-continue").onclick=event=>run(async()=>{
+    if(p!==fpState.project)throw Error("Proyek berubah. Buka kembali fullpaper.");
+    const added=fpBodyBlocks(proposed.trim());
+    if(!added.length)throw Error("Usulan lanjutan kosong.");
+    fpRecordUndo();fpEndTyping();
+    p.history=p.history||[];
+    p.history.push({text:p.draft,at:fpNow()});
+    p.ai_history=p.ai_history||[];
+    p.ai_history.push({at:fpNow(),action:"AI melanjutkan paragraf"+(task.tone?" ("+task.tone+")":""),model:catalog.provider||"ai"});
+    fpState.historyPushed=true;
+    const target=anchor!=null&&fpState.blocks[anchor]?fpState.blocks[anchor]:null;
+    const insertAt=target?anchor+1:fpState.blocks.length;
+    fpState.blocks.splice(insertAt,0,...added);
+    fpState.active=insertAt;
+    fpFinishBlocksChange();
+    await fpSaveNow(false);
+    dialog.close();
+    notify("Lanjutan paragraf ditambahkan. Tinjau klaim dan sitasinya.");
+  },$("#fp-apply-continue"));
 }
 function fpShowEditProposal(index,task,proposed){
   const block=fpState?.blocks[index];
@@ -2836,7 +2910,7 @@ function fpShowEditProposal(index,task,proposed){
       p.history=p.history||[];
       p.history.push({text:p.draft,at:fpNow()});
       p.ai_history=p.ai_history||[];
-      p.ai_history.push({at:fpNow(),action:"AI menyunting teks"+(task.operation?" ("+task.operation+")":""),model:catalog.provider||"ai"});
+      p.ai_history.push({at:fpNow(),action:"AI menyunting teks"+(task.operation?" ("+task.operation+")":"")+(task.tone?" · nada "+task.tone:""),model:catalog.provider||"ai"});
       fpState.historyPushed=true;
       if(insertAfter){
         const added=fpBodyBlocks(proposed.trim());

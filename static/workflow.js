@@ -658,7 +658,7 @@ function visualFigureSvg(visual){
     y+=lines.length*23+22;
   }
   return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 '+y+'" role="img" aria-label="'+esc(visual.title)
-    +'" font-family="Arial,sans-serif"><rect width="900" height="'+y+'" fill="white"/>'+body+'</svg>';
+    +'" font-family="'+litrevaFontFamily()+'"><rect width="900" height="'+y+'" fill="white"/>'+body+'</svg>';
 }
 function renderVisualStudio(){
   const owner=!teamState.enabled||p.access_role==="owner";

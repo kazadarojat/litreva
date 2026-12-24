@@ -33,6 +33,9 @@ import visual_evidence
 import orcid_login
 import library_connectors
 import citations
+import research_assistant
+import citation_statements
+import consensus
 import manuscript
 import pipeline
 import plagcheck
@@ -850,6 +853,44 @@ class Handler(BaseHTTPRequestHandler):
                 keys=SEARCH_KEYS.get(user["id"] if user else None,{})
                 return self.send(200,discovery.explore(a.get("doi"),a.get("alex_id"),a["relation"],a.get("page",0),
                                                       credential=keys.get("OpenAlex","")))
+            if action == "/api/citation-statements":
+                TEAM.require(user,a["id"],"read")
+                if a.get("classify") is not None:
+                    return self.send(200,{"items":citation_statements.classify_contexts(a.get("classify"),a.get("consent") is True)})
+                with db() as c:
+                    row=c.execute("SELECT content FROM projects WHERE id=? AND id NOT IN (SELECT project FROM trashed_projects)",
+                                  (a["id"],)).fetchone()
+                if not row:
+                    return self.send(404,{"error":"Proyek tidak ditemukan."})
+                project=json.loads(row[0])
+                paper=next((item for item in project.get("papers") or []
+                            if item.get("id")==a.get("paper_id") and item.get("role")!="example"),None)
+                if not paper:
+                    raise ValueError("Artikel tidak ditemukan di pustaka proyek.")
+                keys=SEARCH_KEYS.get(user["id"] if user else None,{})
+                return self.send(200,citation_statements.analyze(paper,ai=a.get("ai") is True,
+                    consent=a.get("consent") is True,credential=keys.get("Semantic Scholar",""),limit=a.get("limit",100)))
+            if action == "/api/consensus":
+                TEAM.require(user,a["id"],"read")
+                with db() as c:
+                    row=c.execute("SELECT content FROM projects WHERE id=? AND id NOT IN (SELECT project FROM trashed_projects)",
+                                  (a["id"],)).fetchone()
+                if not row:
+                    return self.send(404,{"error":"Proyek tidak ditemukan."})
+                project=json.loads(row[0])
+                excluded=set(TEAM.excluded(project["id"]))|intelligence.excluded_ids(project)
+                eligible=[paper for paper in project.get("papers") or []
+                          if paper.get("role")!="example" and paper.get("id") not in excluded]
+                included=[paper for paper in manuscript.included_papers(project) if paper.get("id") not in excluded]
+                papers=included or eligible
+                ids=a.get("paper_ids")
+                if ids is not None:
+                    if not isinstance(ids,list) or len(ids)>200 or any(not isinstance(item,str) for item in ids):
+                        raise ValueError("Pilih artikel yang valid untuk analisis konsensus.")
+                    wanted=set(ids)
+                    papers=[paper for paper in papers if paper["id"] in wanted]
+                return self.send(200,consensus.analyze(papers,a.get("question") or project.get("question"),
+                                                       a.get("consent") is True))
             if action == "/api/meta":
                 return self.send(200,review_tools.meta(a["studies"],a["model"],a["measure"]))
             if action == "/api/kappa":
@@ -987,6 +1028,14 @@ class Handler(BaseHTTPRequestHandler):
                 AI_SETTINGS[provider_owner(user)] = settings
                 intelligence.provider_config.set(settings)
                 return self.send(200,intelligence.provider_info())
+            if action == "/api/assistant":
+                project_id=a.get("project_id") or a.get("id")
+                TEAM.require(user,project_id,"read")
+                with db() as c:
+                    row=c.execute("SELECT content FROM projects WHERE id=? AND id NOT IN (SELECT project FROM trashed_projects)",(project_id,)).fetchone()
+                if not row:
+                    return self.send(404,{"error":"Proyek tidak ditemukan."})
+                return self.send(200,research_assistant.run(a.get("tool"),a.get("payload"),json.loads(row[0])))
             TEAM.require(user,a["id"],"owner")
             with db() as c:
                 row = c.execute("SELECT content FROM projects WHERE id=? AND id NOT IN (SELECT project FROM trashed_projects)", (a["id"],)).fetchone()
@@ -1149,7 +1198,13 @@ class Handler(BaseHTTPRequestHandler):
             if action == "/api/revise-excerpt":
                 if a.get("consent") is not True:
                     raise ValueError("Setujui pengiriman kutipan ke model.")
-                return self.send(200,{"text":research_exports.revise_excerpt(a.get("text"),a.get("operation"),a.get("language"))})
+                return self.send(200,{"text":research_exports.revise_excerpt(a.get("text"),a.get("operation"),
+                                                                            a.get("language"),a.get("tone",""))})
+            if action == "/api/continue-writing":
+                if a.get("consent") is not True:
+                    raise ValueError("Setujui pengiriman konteks tulisan ke model.")
+                return self.send(200,{"text":research_exports.continue_text(a.get("context"),a.get("language","Indonesia"),
+                                                                           a.get("tone",""),a.get("hint",""))})
             if action == "/api/ask-papers":
                 question = str(a.get("question") or "").strip()
                 ids = a.get("paper_ids")

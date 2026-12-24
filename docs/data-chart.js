@@ -15,7 +15,7 @@ function renderDataChart() {
       const x=value=>230+(value-bound)*425/(ceiling-bound||1), base=x(0);
       const height=103+result.data.length*30;
       const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 '+height+'" role="img" aria-label="'+esc(title)+'">'
-        +'<rect width="780" height="'+height+'" fill="#fff"/><g font-family="Arial" fill="#193d34"><text x="18" y="27" font-size="18" font-weight="bold">'+esc(title.slice(0,70))+'</text>'
+        +'<rect width="780" height="'+height+'" fill="#fff"/><g font-family="'+litrevaFontFamily()+'" fill="#193d34"><text x="18" y="27" font-size="18" font-weight="bold">'+esc(title.slice(0,70))+'</text>'
         +'<line x1="'+base+'" x2="'+base+'" y1="40" y2="'+(height-35)+'" stroke="#809b93"/>'
         +result.data.map((item,i)=>{const y=46+i*30;return '<g><title>'+esc(item.label+" · "+item.value)+'</title>'
           +'<text x="18" y="'+(y+13)+'" font-size="14">'+esc(item.label.slice(0,25))+'</text>'

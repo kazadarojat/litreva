@@ -9,7 +9,7 @@ function renderEvidenceMatrix(){
   const queue=p.methods.matrixRun?.jobs||[];
   const unresolved=queue.filter(job=>job.status!=="done").length;
   root.innerHTML=heading("Matriks bukti","Ekstrak data per artikel dan periksa kutipan dari PDF atau abstrak.",btn("Tambah kolom","column")
-    +btn("Ekspor CSV","export:csv")+btn("Ekstrak temuan","extract")+btn("Isi matriks dengan AI","matrix-ai","primary"))
+    +btn("Preset PICO","matrix-preset")+btn("Ekspor CSV","export:csv")+btn("Ekstrak temuan","extract")+btn("Isi matriks dengan AI","matrix-ai","primary"))
     +'<section class="panel stack"><label>Filter artikel<input id="matrix-filter" type="search"></label><p id="matrix-count" class="muted" aria-live="polite"></p>'
     +(queue.length?'<p class="muted">Ekstraksi terakhir · '+(queue.length-unresolved)+' / '+queue.length+' sel diproses</p>':"")
     +(unresolved?'<div>'+btn("Lanjutkan atau ulangi sel yang gagal","matrix-ai:resume")+'</div>':"")
@@ -53,6 +53,50 @@ function matrixColumnForm(index){
       try {await save();}catch(error){p.methods.matrixColumns=previous;if(!name)p.columns.pop();throw error;}
       dialog.close();renderEvidenceMatrix();
     },event.submitter);
+  };
+}
+const MATRIX_PRESETS=[
+  {name:"Desain studi",type:"text",question:"Apa desain atau rancangan studi yang digunakan? Misalnya RCT, kohort, kasus-kontrol, potong lintang, atau studi kualitatif."},
+  {name:"Populasi",type:"text",question:"Siapa populasi atau peserta studi? Sertakan karakteristik klinis atau demografis utama yang dilaporkan."},
+  {name:"Intervensi atau paparan",type:"text",question:"Apa intervensi, paparan, atau faktor risiko utama yang diteliti?"},
+  {name:"Pembanding",type:"text",question:"Apa pembanding atau kontrol yang digunakan (plasebo, perawatan standar, atau tanpa paparan)?"},
+  {name:"Ukuran sampel",type:"text",question:"Berapa jumlah sampel atau peserta yang dianalisis? Catat jumlah per kelompok bila dilaporkan."},
+  {name:"Luaran",type:"text",question:"Apa luaran utama dan luaran sekunder yang diukur?"},
+  {name:"Temuan utama",type:"text",question:"Apa temuan utama yang dilaporkan, termasuk arah efek dan ukuran statistik bila ada?"},
+  {name:"Arah temuan",type:"text",question:"Apakah temuan mendukung, bertentangan, campuran, atau belum jelas terhadap pertanyaan review?"}
+];
+function matrixPresetForm(){
+  const existing=new Set(p.columns||[]);
+  const missing=MATRIX_PRESETS.filter(preset=>!existing.has(preset.name));
+  if(!missing.length){notify("Semua kolom preset PICO sudah ada di matriks.");return;}
+  modal("Preset kolom PICO",'<form id="matrix-preset-form" class="stack">'
+    +'<p class="muted thin">Tambahkan kolom ekstraksi standar seperti Elicit atau Consensus. Kolom yang sudah ada tidak ditimpa; instruksi tiap kolom dapat diubah setelah ditambahkan.</p>'
+    +'<div class="stack">'+missing.map((preset,index)=>'<label class="checkline"><input type="checkbox" name="preset" value="'+index+'" checked> '
+      +esc(preset.name)+'</label>').join("")+'</div>'
+    +'<div class="actions"><button class="primary" type="submit">Tambahkan kolom terpilih</button>'+btn("Batal","close")+'</div></form>');
+  $("#matrix-preset-form").onsubmit=event=>{
+    event.preventDefault();
+    const form=event.currentTarget;
+    const selected=[...form.querySelectorAll('input[name="preset"]:checked')]
+      .map(input=>missing[Number(input.value)]).filter(Boolean);
+    if(!selected.length){notify("Pilih minimal satu kolom preset.");return;}
+    run(async()=>{
+      const previousColumns=[...(p.columns||[])];
+      const previousDefs=p.methods.matrixColumns;
+      const nextDefs={...(p.methods.matrixColumns||{})};
+      p.columns=[...previousColumns];
+      for(const preset of selected){
+        if(p.columns.includes(preset.name))continue;
+        p.columns.push(preset.name);
+        nextDefs[preset.name]={type:preset.type,question:preset.question};
+      }
+      p.methods.matrixColumns=nextDefs;
+      try{await save();}
+      catch(error){p.columns=previousColumns;p.methods.matrixColumns=previousDefs;throw error;}
+      dialog.close();
+      notify(selected.length+" kolom preset ditambahkan ke matriks.");
+      renderEvidenceMatrix();
+    },form.querySelector('button[type="submit"]'));
   };
 }
 function matrixAiForm(paperIndex,columnIndex){
@@ -932,7 +976,7 @@ function flowSvg(flow) {
   const extra=flow.otherSources||{}, value=x=>x===undefined||x===null?"—":String(x);
   const reasons=Object.entries(flow.reasons).slice(0,3).map(([reason,count])=>reason.slice(0,28)+": "+count);
   return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" role="img" aria-label="Diagram alur PRISMA 2020">'
-    +'<rect width="1280" height="760" fill="white"/><g fill="#1f2937" font-family="Arial,sans-serif" font-size="14">'
+    +'<rect width="1280" height="760" fill="white"/><g fill="#1f2937" font-family="'+litrevaFontFamily()+'" font-size="14">'
     +'<text x="90" y="26" font-size="18" font-weight="bold">Identifikasi melalui basis data dan registri</text>'
     +'<text x="690" y="26" font-size="18" font-weight="bold">Identifikasi melalui metode lain</text>'
     +'<rect x="10" y="42" width="60" height="170" fill="#d1fae5"/><text transform="translate(45 180) rotate(-90)" font-weight="bold">Identifikasi</text>'

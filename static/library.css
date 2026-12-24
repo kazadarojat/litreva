@@ -162,6 +162,28 @@
 .lib-quote-option small{display:block;font-size:11.5px;color:var(--muted)}
 .lib-arrowbtn{font-size:12px;font-weight:700;min-width:34px}
 
+.lib-citation-summary{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+.lib-cite-summary-pill{display:inline-flex;align-items:center;gap:5px;font-size:12px;border:1px solid var(--edge);border-radius:999px;padding:3px 9px;background:var(--soft);color:var(--muted)}
+.lib-cite-summary-pill strong{color:var(--ink);font-variant-numeric:tabular-nums}
+.lib-cite-summary-pill .lib-dot{width:8px;height:8px}
+.lib-dot-supporting{background:light-dark(#2f7d58,#4bb78a)}
+.lib-dot-contrasting{background:light-dark(#b84a3a,#ff9b8c)}
+.lib-dot-mentioning{background:light-dark(#5b7691,#9bb8d4)}
+.lib-cite-stmt{border:1px solid var(--edge);border-radius:9px;padding:9px 10px;background:var(--surface);margin:0 0 8px;display:grid;gap:5px}
+.lib-cite-stmt-head{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+.lib-cite-context{margin:0;padding:7px 10px;border-left:3px solid var(--edge);background:var(--soft);border-radius:0 8px 8px 0;font:13px/1.55 var(--reading-font);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.lib-cite-title{font:600 13.5px/1.35 var(--reading-font);color:var(--ink);overflow-wrap:anywhere}
+.lib-cite-meta{font-size:11.5px;color:var(--muted);overflow-wrap:anywhere}
+.lib-cite-foot{display:flex;align-items:center;justify-content:space-between;gap:7px;flex-wrap:wrap}
+.lib-cite-override{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.lib-cite-override select{width:auto;max-width:210px;padding:4px 7px;font-size:12px}
+.lib-cite-override .btn{padding:4px 8px;font-size:11.5px}
+.lib-pill.lib-stance-supporting{background:light-dark(#e8f2e8,#254338);color:light-dark(#225a3f,#a8e6c6);border-color:light-dark(#c7ddc9,#3d6450)}
+.lib-pill.lib-stance-contrasting{background:light-dark(#fbe8e4,#442620);color:light-dark(#8a2c20,#ffb0a1);border-color:light-dark(#ecc4bc,#6a382f)}
+.lib-pill.lib-stance-mentioning{background:light-dark(#edf3f8,#223548);color:light-dark(#325b7f,#a9d5ff);border-color:light-dark(#cdddea,#36526d)}
+.lib-pill.lib-stance-manual{background:var(--active);color:var(--green);border-color:color-mix(in srgb,var(--green) 35%,var(--edge))}
+#lib-citation-filter{width:auto;max-width:160px;padding:4px 7px;font-size:12px}
+
 .lib-menu{position:relative;display:inline-block}
 .lib-menu>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;user-select:none}
 .lib-menu>summary::-webkit-details-marker{display:none}

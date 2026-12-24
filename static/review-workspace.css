@@ -645,7 +645,7 @@ dialog:has(.provider-settings), .provider-settings :is(input,button) { border-ra
 #agent-trace-console[open] {width:min(580px,calc(100vw - 32px)); z-index:201}
 #agent-trace-console small {display:block;padding:4px 12px}
 #agent-trace-output,#override-trace-output {margin:0; padding:8px 12px; background:#061c1b; color:#a7f3d0;
-  font:12px/1.55 ui-monospace,Consolas,monospace; max-height:min(28vh,210px); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere}
+  font-family:var(--ui-font);font-size:12px;line-height:1.55; max-height:min(28vh,210px); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere}
 .agent-override-active #agent-trace-console {display:none}
 @media (prefers-reduced-motion:no-preference){
   .agent-ai-processing #agent-trace-bar {animation:agent-trace-sweep 1.9s linear infinite}
@@ -695,7 +695,7 @@ dialog:has(.provider-settings), .provider-settings :is(input,button) { border-ra
   #agent-override-monitor .override-stop {min-inline-size:0; padding-inline:9px}
 }
 
-#generation-consent[hidden] {display:none}
+#generation-consent[hidden],#generation-draft-field[hidden],#generation-journal[hidden],#generation-databases[hidden] {display:none}
 .agent-override-active .brand-wordmark {
   color:#047a6b;
   text-shadow:0 0 8px #34d399aa,0 0 16px #10b98185;

@@ -125,7 +125,7 @@ function checkReviewerQueue(){
     assert.equal(await page.getByRole("button",{name:"Bandingkan temuan",exact:true}).getAttribute("aria-pressed"),"true");
     await page.locator("#research-prompt").fill("");
     await page.getByRole("heading",{name:"Aplikasi riset",exact:true}).waitFor();
-    assert.equal(await page.locator(".home-app").count(),22);
+    assert.equal(await page.locator(".home-app").count(),26);
     await page.getByRole("searchbox",{name:"Cari aplikasi"}).fill("forest plot");
     assert.equal(await page.locator(".home-app:visible").count(),1);
     await page.getByRole("searchbox",{name:"Cari aplikasi"}).fill("tidak-ada-alat-uji");
@@ -141,7 +141,7 @@ function checkReviewerQueue(){
     assert.equal(await page.locator(".home-app:visible").count(),0);
     await galleryToggle.click();
     assert.equal(await galleryToggle.getAttribute("aria-expanded"),"true");
-    assert.equal(await page.locator(".home-app:visible").count(),22);
+    assert.equal(await page.locator(".home-app:visible").count(),26);
     const homeLayout=await page.locator("#workspace").evaluate(root=>{
       const chat=root.querySelector(".research-chat");
       const projects=root.querySelector("h1");

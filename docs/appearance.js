@@ -36,6 +36,18 @@
   }
 
   apply();
+  function fontFamily() {
+    try {
+      const family = getComputedStyle(document.documentElement).getPropertyValue("--ui-font").trim();
+      if (family) return family.replace(/"/g, "'");
+    } catch {}
+    return "Manrope, 'Segoe UI', Arial, sans-serif";
+  }
+  window.litrevaFontFamily = fontFamily;
+  try {
+    if (localStorage.getItem("litreva.sidebar") === "hidden") document.documentElement.dataset.sidebar = "hidden";
+    else delete document.documentElement.dataset.sidebar;
+  } catch {}
   window.addEventListener("storage", event => {
     if (event.key !== key) return;
     try {

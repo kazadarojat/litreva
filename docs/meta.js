@@ -22,7 +22,7 @@ function metaSvg(title, rows, result, kind) {
   const fmt=x=>effectText(x,influence?"generic":measure);
   const text=(x,y,v,attrs="")=>'<text x="'+x+'" y="'+y+'" '+attrs+'>'+esc(v)+'</text>';
   const graph='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+width+' '+ymax+'" role="img" aria-label="'+esc(title)+'">'
-    +'<rect width="'+width+'" height="'+ymax+'" fill="#fff"/><g fill="#20372e" font-family="Arial" font-size="14">'
+    +'<rect width="'+width+'" height="'+ymax+'" fill="#fff"/><g fill="#20372e" font-family="'+litrevaFontFamily()+'" font-size="14">'
     +text(18,27,title,'font-size="18" font-weight="bold"');
   const line=(x1,y1,x2,y2,stroke="#6c8c82")=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="'+stroke+'"/>';
   const ticks=Array.from({length:5},(_,i)=>min+(max-min)*i/4);
@@ -74,7 +74,7 @@ function riskSummarySvg(entries) {
     return '<text x="16" y="'+(y+13)+'">'+esc(domain)+'</text>'+bars+'<text x="726" y="'+(y+13)+'">n='+total+'</text>';
   }).join("");
   return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 805 '+height+'" role="img" aria-label="Ringkasan penilaian risiko bias"><rect width="805" height="'+height+'" fill="white"/>'
-    +'<g fill="#20372e" font-family="Arial" font-size="14"><text x="16" y="25" font-weight="bold">Ringkasan penilaian per domain</text>'+rows
+    +'<g fill="#20372e" font-family="'+litrevaFontFamily()+'" font-size="14"><text x="16" y="25" font-weight="bold">Ringkasan penilaian per domain</text>'+rows
     +["Tidak terlihat masalah","Bukti belum cukup","Ada kekhawatiran"].map((label,i)=>'<rect x="'+(16+i*235)+'" y="'+(height-30)+'" width="12" height="12" fill="'+colors[i]+'"/><text x="'+(34+i*235)+'" y="'+(height-19)+'">'+esc(label)+'</text>').join("")+'</g></svg>';
 }
 function metaExtra(result){

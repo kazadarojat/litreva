@@ -642,6 +642,29 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(plan["framework"],{"type":"PEO","population":"Mahasiswa"})
             self.assertEqual(generation.plan(plan,suggest=False)["journal"],"Jurnal tujuan")
 
+    def test_continue_draft_plans_from_uploaded_manuscript(self):
+        draft=("Wildfire Smoke Exposure and Kidney Outcomes: A Systematic Review\n\n"
+               "Research question: Does wildfire smoke exposure increase acute kidney injury risk in adults?\n\n"
+               "Abstract\n\nWildfire smoke exposure has been linked to kidney injury in recent cohorts.")
+        local=generation.plan({"prompt":"Lanjutkan riset dari draf","goal":"paper","sources":["Crossref"],"draft":draft})
+        self.assertEqual(local["kind"],"systematic")
+        self.assertEqual(local["name"],"Wildfire Smoke Exposure and Kidney Outcomes: A Systematic Review")
+        self.assertEqual(local["question"],
+                         "Does wildfire smoke exposure increase acute kidney injury risk in adults?")
+        self.assertEqual(local["prompt"],"Lanjutkan riset dari draf")
+        self.assertNotIn("Wildfire Smoke",local["prompt"])
+        with (patch.object(intelligence,"provider_info",return_value={"configured":True}),
+              patch.object(intelligence,"_ask",return_value={"name":"Unrelated stroke protocol",
+                                                              "question":"Unrelated stroke question?",
+                                                              "outline":["Introduction","Methods","Results"]}) as ask):
+            planned=generation.plan({"prompt":"Rancang SLR","goal":"paper","kind":"systematic",
+                                     "sources":["Crossref"],"ai":True,"draft":draft})
+            self.assertEqual(ask.call_args.args[1]["draft_excerpt"],draft[:12000])
+            self.assertIn("existing manuscript",ask.call_args.args[0])
+            self.assertEqual(planned["name"],"Wildfire Smoke Exposure and Kidney Outcomes: A Systematic Review")
+            self.assertEqual(planned["question"],
+                             "Does wildfire smoke exposure increase acute kidney injury risk in adults?")
+
     def test_publish_draft_uses_verified_quotes(self):
         from server import new_project
         papers=[dict(id=str(i),title="Study "+str(i),year="2025",

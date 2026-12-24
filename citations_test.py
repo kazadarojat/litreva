@@ -58,6 +58,36 @@ class CitationFormatTests(unittest.TestCase):
         self.assertIn("[1] Doe, Jane; Smith, Bob. 2024. Study p0. Journal of Tests", existing)
         self.assertTrue(existing.endswith("https://doi.org/10.1234/abc"))
 
+    def test_mla_and_chicago_styles(self):
+        paper = sample_paper()
+        self.assertEqual(
+            citations.reference_entry(paper, "mla"),
+            "Doe, Jane, and Bob Smith. “Study p0.” Journal of Tests, vol. 10, no. 2, 2024, pp. 1-9. https://doi.org/10.1234/abc.")
+        self.assertEqual(
+            citations.reference_entry(paper, "chicago"),
+            "Doe, Jane, and Bob Smith. 2024. “Study p0.” Journal of Tests 10 (2): 1-9. https://doi.org/10.1234/abc.")
+        self.assertEqual(citations.in_text([paper], "mla"), "(Doe and Smith)")
+        self.assertEqual(citations.in_text([paper], "chicago"), "(Doe and Smith 2024)")
+        three = sample_paper(authors="Doe, Jane; Smith, Bob; Roe, Rob")
+        self.assertIn("Doe, Jane, et al. “Study p0.”", citations.reference_entry(three, "mla"))
+        self.assertIn("Doe, Jane, Bob Smith, and Rob Roe. 2024.", citations.reference_entry(three, "chicago"))
+        self.assertEqual(citations.in_text([three], "mla"), "(Doe et al.)")
+        self.assertEqual(citations.in_text([three], "chicago"), "(Doe et al. 2024)")
+        self.assertEqual(citations.short_author(paper, "mla"), "Doe and Smith")
+
+    def test_chicago_disambiguates_and_mla_sorts_alphabetically(self):
+        first = sample_paper("p0", title="Study 0", authors="Doe, Jane")
+        second = sample_paper("p1", title="Study 1", authors="Doe, Jane")
+        self.assertEqual(citations.in_text([second, first], "chicago"), "(Doe 2024a; Doe 2024b)")
+        entries = citations.bibliography_entries([second, first], "chicago")
+        self.assertIn("Doe, Jane. 2024a. “Study 0.”", entries[0]["text"])
+        self.assertIn("Doe, Jane. 2024b. “Study 1.”", entries[1]["text"])
+        alpha = sample_paper("a", title="Alpha", authors="Adams, Amy")
+        zed = sample_paper("z", title="Zeta", authors="Zimmer, Zac")
+        self.assertEqual([entry["id"] for entry in citations.bibliography_entries([zed, alpha], "mla")],
+                         ["a", "z"])
+        self.assertEqual(citations.in_text([zed, alpha], "mla"), "(Adams; Zimmer)")
+
     def test_literal_authors_and_author_names_are_supported(self):
         literal = sample_paper(authors="World Health Organization")
         self.assertEqual(citations.short_author(literal), "World Health Organization")
@@ -151,6 +181,30 @@ class CitationExportTests(unittest.TestCase):
         self.assertIn("(2024a). Study 0", references[0])
         self.assertIn("(2024b). Study 1", references[1])
 
+    def test_word_export_supports_mla_and_chicago(self):
+        for style, linked, first_ref, second_ref in (
+            ("mla", "(Adams; Doe and Smith)",
+             "Adams, Amy. “Study 0.”", "Doe, Jane, and Bob Smith. “Study 1.”"),
+            ("chicago", "(Adams 2024; Doe and Smith 2024)",
+             "Adams, Amy. 2024. “Study 0.”", "Doe, Jane, and Bob Smith. 2024. “Study 1.”"),
+        ):
+            project = quality_test.reviewed(2)
+            project["papers"][0].update(title="Study 0", authors="Adams, Amy", year="2024",
+                                        journal="Journal 0", volume="1", issue="2", pagination="1-9",
+                                        doi="10.1234/0")
+            project["papers"][1].update(title="Study 1", authors="Doe, Jane; Smith, Bob", year="2024",
+                                        journal="Journal 1", volume="2", issue="3", pagination="10-20",
+                                        doi="10.1234/1")
+            project["citation_style"] = style
+            project["draft"] = ("# Pendahuluan\nLinked evidence [@p0;p1] supports the claim.\n\n"
+                                "# Kesimpulan\nFurther work is needed.")
+            data = library._word(project)
+            paragraphs = [paragraph.text for paragraph in Document(io.BytesIO(data)).paragraphs]
+            self.assertIn("Linked evidence " + linked + " supports the claim.", paragraphs, style)
+            self.assertTrue(any(text.startswith(first_ref) for text in paragraphs), (style, paragraphs))
+            self.assertTrue(any(text.startswith(second_ref) for text in paragraphs), (style, paragraphs))
+            self.assertFalse(any("et al.." in text for text in paragraphs), style)
+
 
 class CitationHttpTests(unittest.TestCase):
     def setUp(self):
@@ -237,7 +291,7 @@ class CitationHttpTests(unittest.TestCase):
         for body in (
             {"id": self.project["id"], "paper_ids": [], "style": "apa", "mode": "citation"},
             {"id": self.project["id"], "paper_ids": "p0", "style": "apa", "mode": "citation"},
-            {"id": self.project["id"], "paper_ids": ["p0"], "style": "mla", "mode": "citation"},
+            {"id": self.project["id"], "paper_ids": ["p0"], "style": "unknown", "mode": "citation"},
             {"id": self.project["id"], "paper_ids": ["p0"], "style": "apa", "mode": "html"},
             {"id": self.project["id"], "paper_ids": ["p0", "p0x"], "style": "apa", "mode": "citation"},
             {"id": self.project["id"], "paper_ids": ["p0"], "ordered_ids": ["p0", {}], "style": "apa", "mode": "citation"},
